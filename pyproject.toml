@@ -1,9 +1,9 @@
 [project]
 name = "bee_ai"
 authors = [
-    { name = "anilkmtsb", email = "anil@gmail.com"}
+    { name = "anilkmt@gmail.com", email = "anilkmt007@gmail.com"}
 ]
-description = "Ai Chatbot for stackerbee technology"
+description = "Bee Ai Chatbot"
 requires-python = ">=3.10"
 readme = "README.md"
 dynamic = ["version"]

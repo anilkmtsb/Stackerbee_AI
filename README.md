@@ -1,6 +1,6 @@
 ### Bee Ai
 
-Ai Chatbot for stackerbee technology
+Bee Ai Chatbot
 
 ### Installation
 

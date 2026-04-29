@@ -1,8 +1,8 @@
 app_name = "bee_ai"
 app_title = "Bee Ai"
-app_publisher = "anilkmtsb"
-app_description = "Ai Chatbot for stackerbee technology"
-app_email = "anil@gmail.com"
+app_publisher = "anilkmt@gmail.com"
+app_description = "Bee Ai Chatbot"
+app_email = "anilkmt007@gmail.com"
 app_license = "mit"
 
 # Apps
