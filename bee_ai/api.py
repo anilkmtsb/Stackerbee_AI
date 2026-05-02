@@ -1,0 +1,748 @@
+"""
+bee AI Backend API (v2.1 - OPTIMIZED)
+======================================
+
+IMPROVEMENTS:
+  ✅ Smart filter extraction from questions
+  ✅ Multi-value filtering (AND/OR logic)
+  ✅ Automatic grouping and summarization
+  ✅ Currency formatting (₹)
+  ✅ Reusable filter functions
+
+API Methods:
+  - bee_get_context(question) → Returns ERP data context WITH FILTERING
+  - bee_get_ai_settings() → Returns API key from settings
+  - save_reaction(msg_id, reaction) → Save thumbs up/down
+  - clear_conversation(session_id) → Clear all messages in session
+  - delete_conversation(session_id) → Delete entire session
+  - call_ai_model(...) → Call OpenRouter API from backend
+
+Doctypes Used:
+  - Bee Chat Session (conversation container)
+  - Bee Chat Message (individual messages)
+  - Bee AI Settings (single doc for API keys)
+
+This mirrors the Flutter app implementation.
+"""
+
+import frappe
+import json
+import datetime
+import requests
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# NEW: Smart Filter Extraction & Filtering Functions
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _extract_filter_keywords(question):
+    """
+    Extract specific filter values from the question intelligently.
+    
+    Examples:
+      "Retail Customer Group data" → {"customer_group": ["retail"]}
+      "Show me Distributor and Franchise customers" → {"customer_group": ["distributor", "franchise"]}
+    
+    Returns:
+        dict: Filters to apply {field: value_or_list}
+    """
+    q = question.lower()
+    filters = {}
+    
+    # ── Customer Group Filters ─────────────────────────────
+    customer_groups = ["retail", "distributor", "franchise", "commercial", "non profit", "individual"]
+    mentioned_groups = [g for g in customer_groups if g in q]
+    if mentioned_groups:
+        filters["customer_group"] = mentioned_groups
+    
+    # ── Department Filters ─────────────────────────────────
+    departments = ["sales", "hr", "operations", "finance", "it", "marketing", "support", "admin"]
+    mentioned_depts = [d for d in departments if d in q]
+    if mentioned_depts:
+        filters["department"] = mentioned_depts
+    
+    # ── Status Filters ────────────────────────────────────
+    status_keywords = {
+        "active": "Active",
+        "inactive": "Inactive",
+        "pending": "Pending",
+        "submitted": "Submitted",
+        "draft": "Draft",
+        "cancelled": "Cancelled",
+        "completed": "Completed",
+        "unpaid": "Unpaid",
+        "paid": "Paid",
+        "overdue": "Overdue",
+        "open": "Open",
+        "closed": "Closed",
+    }
+    for keyword, status_value in status_keywords.items():
+        if keyword in q:
+            filters["status"] = status_value
+            break
+    
+    # ── Territory Filters ─────────────────────────────────
+    territories = ["india", "delhi", "mumbai", "bangalore", "hyderabad", "pune", "gurgaon", 
+                   "north", "south", "east", "west", "tamil nadu", "maharashtra", "uttar pradesh"]
+    mentioned_territories = [t for t in territories if t in q]
+    if mentioned_territories:
+        filters["territory"] = mentioned_territories
+    
+    # ── Payment Status Filters ────────────────────────────
+    if any(word in q for word in ["unpaid", "outstanding", "due", "pending payment"]):
+        filters["payment_status"] = "Unpaid"
+    if any(word in q for word in ["paid", "completed payment"]):
+        filters["payment_status"] = "Paid"
+    
+    return filters
+
+
+def _filter_results(data_list, filters, key_field="name"):
+    """
+    Generic filter function for lists of dictionaries.
+    Handles single values and lists in filter specs.
+    
+    Args:
+        data_list: List of dicts to filter
+        filters: Dict of {field: value_or_list}
+        key_field: Field name to use as key
+    
+    Returns:
+        Filtered list of dicts
+    """
+    if not filters:
+        return data_list
+    
+    filtered = data_list
+    for filter_key, filter_value in filters.items():
+        if isinstance(filter_value, list):
+            # Multi-value filter (OR logic) — include if field matches ANY value
+            filtered = [
+                item for item in filtered
+                if str(item.get(filter_key, "")).lower() in [str(v).lower() for v in filter_value]
+            ]
+        else:
+            # Single value filter
+            filtered = [
+                item for item in filtered
+                if str(item.get(filter_key, "")).lower() == str(filter_value).lower()
+            ]
+    
+    return filtered
+
+
+def _group_by_field(data_list, group_field):
+    """
+    Group list of dicts by a field.
+    
+    Returns:
+        dict: {group_value: [items]}
+    """
+    grouped = {}
+    for item in data_list:
+        key = item.get(group_field) or "None"
+        if key not in grouped:
+            grouped[key] = []
+        grouped[key].append(item)
+    return grouped
+
+
+def _check_payment_status(item):
+    """Helper: Check if item is paid or unpaid based on outstanding_amount."""
+    outstanding = item.get("outstanding_amount") or 0
+    return "Paid" if outstanding == 0 else "Unpaid"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Main API: Fetch ERP context with SMART FILTERING
+# ─────────────────────────────────────────────────────────────────────────────
+
+@frappe.whitelist()
+def bee_get_context(question):
+    """
+    Fetches relevant ERP data based on user's question.
+    NOW WITH SMART FILTERING! 🚀
+    
+    Examples:
+      "Retail Customer Group data" → Only Retail customers
+      "Active employees in Sales" → Only Active, in Sales dept
+      "Unpaid invoices" → Only unpaid invoices
+      "Distributor and Franchise customers" → Both groups
+    
+    Returns:
+        String: Formatted ERP context
+    """
+    if not question or not question.strip():
+        return "No question provided."
+    return _build_context(question.strip())
+
+
+@frappe.whitelist()
+def bee_get_ai_settings():
+    """Returns AI settings (API key) for the widget."""
+    return {
+        "chatbot_api_key": _get_api_key()
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Context builder: intelligently fetch ERP data based on question
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _build_context(question):
+    """
+    Analyzes question, extracts filters, and fetches relevant ERP data.
+    """
+    q = question.lower()
+    context_parts = []
+    
+    # Extract filter keywords from question
+    filters = _extract_filter_keywords(question)
+    
+    try:
+        # ── Loans & LOS (NBFC) ────────────────────────────────────────────
+        if any(w in q for w in ["loan", "emi", "repayment", "los", "disbursement", "interest"]):
+            loans = frappe.db.get_list(
+                "Loan",
+                fields=["name", "applicant_name", "loan_amount", "total_repayment_amount", 
+                        "total_amount_paid", "status", "product_category", "monthly_repayment_amount"],
+                order_by="modified desc",
+                limit=15,
+            )
+            
+            # Apply status filter if present
+            if "status" in filters:
+                loans = _filter_results(loans, {"status": filters["status"]})
+            
+            lines = [f"LOANS (LOS) — Total: {len(loans)}"]
+            for l in loans:
+                lines.append(
+                    f"  - {l['name']} | Applicant: {l.get('applicant_name','')} | "
+                    f"Amount: ₹{l.get('loan_amount',0)} | Paid: ₹{l.get('total_amount_paid',0)} | "
+                    f"Status: {l.get('status','')} | EMI: ₹{l.get('monthly_repayment_amount',0)}"
+                )
+            
+            # Recent disbursements
+            try:
+                disbursements = frappe.db.get_list(
+                    "Loan Disbursement", 
+                    fields=["name", "loan", "disbursement_date", "disbursed_amount"],
+                    order_by="disbursement_date desc", limit=10
+                )
+                if disbursements:
+                    lines.append("\n  RECENT DISBURSEMENTS:")
+                    for d in disbursements:
+                        lines.append(f"    - {d['name']} | Loan: {d['loan']} | Amt: ₹{d['disbursed_amount']} | Date: {d['disbursement_date']}")
+            except Exception: 
+                pass
+            
+            # Recent repayments
+            try:
+                repayments = frappe.db.get_list(
+                    "Loan Repayment",
+                    fields=["name", "loan", "posting_date", "amount_paid"],
+                    order_by="posting_date desc", limit=10
+                )
+                if repayments:
+                    lines.append("\n  RECENT REPAYMENTS:")
+                    for r in repayments:
+                        lines.append(f"    - {r['name']} | Loan: {r['loan']} | Amt: ₹{r['amount_paid']} | Date: {r['posting_date']}")
+            except Exception: 
+                pass
+
+            context_parts.append("\n".join(lines))
+
+        # ── Sales Invoices (WITH FILTERING) ───────────────────────────────
+        if any(w in q for w in ["sales invoice","invoice", "bill", "unpaid", "outstanding", "overdue", "receivable", "sales", "revenue"]):
+            invoices = frappe.db.get_list(
+                "Sales Invoice",
+                filters={"docstatus": 1},
+                fields=["name", "customer", "grand_total", "outstanding_amount",
+                        "due_date", "status", "posting_date","unpaid invoice","pending payment","dues"],
+                order_by="posting_date desc",
+                limit=250,  # Fetch more, then filter
+            )
+            
+            # Apply payment status filter
+            if "payment_status" in filters:
+                if filters["payment_status"] == "Unpaid":
+                    invoices = [i for i in invoices if (i.get("outstanding_amount") or 0) > 0]
+                elif filters["payment_status"] == "Paid":
+                    invoices = [i for i in invoices if (i.get("outstanding_amount") or 0) == 0]
+            
+            # Apply status filter
+            if "status" in filters:
+                invoices = _filter_results(invoices, {"status": filters["status"]})
+            
+            total_count = len(invoices)
+            unpaid = [i for i in invoices if (i.get("outstanding_amount") or 0) > 0]
+            paid = [i for i in invoices if (i.get("outstanding_amount") or 0) == 0]
+
+            lines = [f"SALES INVOICES — Total fetched: {total_count}"]
+            lines.append(f"  Paid: {len(paid)}, Unpaid/Outstanding: {len(unpaid)}")
+            lines.append("")
+            lines.append("  List:")
+            for inv in invoices[:300]:
+                status = inv.get("status", "")
+                amt = inv.get("grand_total", 0)
+                out = inv.get("outstanding_amount", 0)
+                lines.append(
+                    f"  - {inv['name']} | Customer: {inv.get('customer','')} | "
+                    f"Total: ₹{amt} | Outstanding: ₹{out} | Status: {status} | "
+                    f"Due: {inv.get('due_date','')}"
+                    f" "
+                )
+            context_parts.append("\n".join(lines))
+
+        # ── Purchase Invoices (WITH FILTERING) ────────────────────────────
+        if any(w in q for w in ["purchase", "vendor", "supplier", "buy", "procurement", "payable"]):
+            purchases = frappe.db.get_list(
+                "Purchase Invoice",
+                filters={"docstatus": 1},
+                fields=["name", "supplier", "grand_total", "outstanding_amount",
+                        "due_date", "status"],
+                order_by="posting_date desc",
+                limit=150,
+            )
+            
+            # Apply payment status filter
+            if "payment_status" in filters:
+                if filters["payment_status"] == "Unpaid":
+                    purchases = [p for p in purchases if (p.get("outstanding_amount") or 0) > 0]
+                elif filters["payment_status"] == "Paid":
+                    purchases = [p for p in purchases if (p.get("outstanding_amount") or 0) == 0]
+            
+            if "status" in filters:
+                purchases = _filter_results(purchases, {"status": filters["status"]})
+            
+            lines = [f"PURCHASE INVOICES — Total fetched: {len(purchases)}"]
+            for p in purchases[:20]:
+                lines.append(
+                    f"  - {p['name']} | Supplier: {p.get('supplier','')} | "
+                    f"Total: ₹{p.get('grand_total',0)} | Outstanding: ₹{p.get('outstanding_amount',0)} | "
+                    f"Status: {p.get('status','')}"
+                )
+            context_parts.append("\n".join(lines))
+
+        # ── CUSTOMERS (WITH ADVANCED FILTERING) ────────────────────────────
+        if any(w in q for w in ["customer", "client", "buyer", "top customer", "clients", "customer group"]):
+            customers = frappe.db.get_list(
+                "Customer",
+                fields=["name", "customer_name", "customer_group", "territory"],
+                limit=200,  # Fetch more to filter
+            )
+            
+            # Apply customer group filter
+            if "customer_group" in filters:
+                customers = _filter_results(customers, {"customer_group": filters["customer_group"]})
+            
+            # Apply territory filter
+            if "territory" in filters:
+                customers = _filter_results(customers, {"territory": filters["territory"]})
+            
+            # Group by customer_group for summary
+            grouped = _group_by_field(customers, "customer_group")
+            
+            lines = [f"CUSTOMERS — Total: {len(customers)}"]
+            
+            # Show group summary
+            if grouped:
+                lines.append("  By Group:")
+                for group, items in sorted(grouped.items()):
+                    lines.append(f"    {group}: {len(items)}")
+            
+            lines.append("")
+            lines.append("  List:")
+            for c in customers[:40]:  # Show up to 40
+                lines.append(
+                    f"  - {c.get('customer_name', c['name'])} | "
+                    f"Group: {c.get('customer_group','')} | Territory: {c.get('territory','')}"
+                )
+            
+            if len(customers) > 40:
+                lines.append(f"  ... and {len(customers) - 40} more")
+            
+            context_parts.append("\n".join(lines))
+
+        # ── Sales Orders (WITH FILTERING) ─────────────────────────────────
+        if any(w in q for w in ["order", "sales order", "so", "pending order"]):
+            orders = frappe.db.get_list(
+                "Sales Order",
+                fields=["name", "customer", "grand_total", "status", "delivery_date"],
+                order_by="transaction_date desc",
+                limit=30,
+            )
+            
+            if "status" in filters:
+                orders = _filter_results(orders, {"status": filters["status"]})
+            
+            lines = [f"SALES ORDERS — Total fetched: {len(orders)}"]
+            by_status = {}
+            for o in orders:
+                s = o.get("status", "Other")
+                by_status.setdefault(s, 0)
+                by_status[s] += 1
+                lines.append(
+                    f"  - {o['name']} | Customer: {o.get('customer','')} | "
+                    f"Total: ₹{o.get('grand_total',0)} | Status: {s} | Delivery: {o.get('delivery_date','')}"
+                )
+            lines.insert(1, "  Status breakdown: " + ", ".join(f"{k}:{v}" for k, v in by_status.items()))
+            context_parts.append("\n".join(lines))
+
+         # ── Sales Orders (WITH FILTERING) ─────────────────────────────────
+        if any(w in q for w in ["bom", "bill of materials", "recipe","raw material", "material requirement", "material shortage"]):
+            boms = frappe.db.get_list(
+                "BOM",
+                fields=["name", "items", "item","item_code", "quantity", "is_active","raw_materail_cost","total_cost"],
+                order_by="transaction_date desc",
+                limit=30,
+            )
+            
+            if "status" in filters:
+                orders = _filter_results(boms, {"status": filters["status"]})
+            
+            lines = [f"BOM — Total fetched: {len(orders)}"]
+            by_status = {}
+            for o in boms:
+                s = o.get("status", "Other")
+                by_status.setdefault(s, 0)
+                by_status[s] += 1
+                lines.append(
+                    f"  - {o['name']} | item: {o.get('bom','')} | "
+                    f"Total: ₹{o.get('total_cost',0)} | Status: {s} | Raw Material Cost: {o.get('raw_material_cost',0)}"
+                )
+            lines.insert(1, "  Status breakdown: " + ", ".join(f"{k}:{v}" for k, v in by_status.items()))
+            context_parts.append("\n".join(lines))
+
+        # ── EMPLOYEES (WITH DEPARTMENT FILTERING) ──────────────────────────
+        if any(w in q for w in ["employee", "staff", "hr", "worker", "department", "count", "total"]):
+            employees = frappe.db.get_list(
+                "Employee",
+                fields=["name", "employee_name", "department", "designation", "status"],
+                filters={"status": "Active"},
+                limit=150,
+            )
+            
+            # Apply department filter
+            if "department" in filters:
+                employees = _filter_results(employees, {"department": filters["department"]})
+            
+            total = len(employees)
+            dept_counts = {}
+            for e in employees:
+                dept = e.get("department") or "Unassigned"
+                dept_counts[dept] = dept_counts.get(dept, 0) + 1
+
+            lines = [f"EMPLOYEES — Total Active: {total}"]
+            lines.append("  By Department: " + ", ".join(f"{d}: {c}" for d, c in sorted(dept_counts.items())))
+            lines.append("")
+            lines.append("  Employee List:")
+            for e in employees[:30]:
+                lines.append(
+                    f"  - {e.get('employee_name','?')} ({e['name']}) | "
+                    f"Dept: {e.get('department','')} | Role: {e.get('designation','')}"
+                )
+            
+            if len(employees) > 30:
+                lines.append(f"  ... and {len(employees) - 30} more")
+            
+            context_parts.append("\n".join(lines))
+
+        # ── Tasks & Projects ──────────────────────────────────────────────
+        if any(w in q for w in ["task", "project", "milestone", "pending"]):
+            tasks = frappe.db.get_list(
+                "Task",
+                fields=["name", "subject", "status", "project", "exp_end_date", "priority"],
+                filters={"status": ["!=", "Completed"]},
+                order_by="priority desc, exp_end_date asc",
+                limit=20,
+            )
+            projects = frappe.db.get_list(
+                "Project",
+                fields=["name", "project_name", "status", "percent_complete"],
+                limit=10,
+            )
+            
+            lines = [f"PROJECTS & TASKS:"]
+            if projects:
+                lines.append("  Projects:")
+                for p in projects:
+                    lines.append(f"    - {p['project_name']} | Status: {p['status']} | Progress: {p.get('percent_complete', 0)}%")
+            
+            lines.append(f"  Pending Tasks (Top {len(tasks)}):")
+            for t in tasks:
+                lines.append(f"    - {t['subject']} ({t['name']}) | Status: {t['status']} | Priority: {t['priority']} | Due: {t.get('exp_end_date','')}")
+            context_parts.append("\n".join(lines))
+
+        # ── Leads & Quotations ────────────────────────────────────────────
+        if any(w in q for w in ["lead", "quotation", "quote", "enquiry", "deal"]):
+            leads = frappe.db.get_list(
+                "Lead",
+                fields=["name", "lead_name", "status", "source"],
+                filters={"status": ["not in", ["Converted", "Lost"]]},
+                limit=15,
+            )
+            quotes = frappe.db.get_list(
+                "Quotation",
+                fields=["name", "customer_name", "grand_total", "status", "valid_till"],
+                order_by="modified desc",
+                limit=15,
+            )
+            
+            lines = ["SALES PIPELINE (Leads & Quotes):"]
+            lines.append(f"  Active Leads: {len(leads)}")
+            for l in leads:
+                lines.append(f"    - {l['lead_name']} | Status: {l['status']}")
+            
+            lines.append(f"  Recent Quotations: {len(quotes)}")
+            for qut in quotes:
+                lines.append(f"    - {qut['name']} for {qut.get('customer_name','')} | Total: ₹{qut['grand_total']} | Status: {qut['status']}")
+            context_parts.append("\n".join(lines))
+
+        # ── Attendance & Leaves ───────────────────────────────────────────
+        if any(w in q for w in ["attendance", "present", "absent", "leave"]):
+            today = str(datetime.date.today())
+            attendance = frappe.db.get_list(
+                "Attendance",
+                fields=["employee", "employee_name", "status"],
+                filters={"attendance_date": today},
+                limit=50,
+            )
+            leaves = frappe.db.get_list(
+                "Leave Application",
+                fields=["employee", "employee_name", "leave_type", "total_leave_days"],
+                filters={"docstatus": 1, "from_date": ["<=", today], "to_date": [">=", today]},
+                limit=20,
+            )
+            
+            lines = [f"HR STATUS FOR TODAY ({today}):"]
+            lines.append(f"  Attendance marked: {len(attendance)}")
+            present = len([a for a in attendance if a['status'] == 'Present'])
+            absent = len([a for a in attendance if a['status'] == 'Absent'])
+            lines.append(f"    Present: {present}, Absent: {absent}")
+            
+            lines.append(f"  Employees on Leave: {len(leaves)}")
+            for lv in leaves:
+                lines.append(f"    - {lv['employee_name']} | Type: {lv['leave_type']} ({lv['total_leave_days']} days)")
+            context_parts.append("\n".join(lines))
+
+        # ── Stock / Items ─────────────────────────────────────────────────
+        if any(w in q for w in ["item", "stock", "inventory", "product", "sku","stock balance","available qty","low stock"]):
+            items = frappe.db.get_list(
+                "Item",
+                fields=["name", "item_name", "item_group", "stock_uom","stock balance","pending payment","unpaid invoice","dues","available qty","low stock",],
+                limit=30,
+            )
+            lines = [f"ITEMS — Total fetched: {len(items)}"]
+            for i in items:
+                lines.append(f"  - {i.get('item_name', i['name'])} | Group: {i.get('item_group','')} | UOM: {i.get('stock_uom','')}")
+            context_parts.append("\n".join(lines))
+
+        # ── Delivery Notes ────────────────────────────────────────────────
+        if any(w in q for w in ["delivery", "dispatch", "shipment"]):
+            dn = frappe.db.get_list(
+                "Delivery Note",
+                fields=["name", "customer", "status", "grand_total"],
+                order_by="posting_date desc",
+                limit=15,
+            )
+            lines = ["DELIVERY & SHIPMENTS:"]
+            for d in dn:
+                lines.append(f"  - {d['name']} | Customer: {d.get('customer','')} | Status: {d['status']}")
+            context_parts.append("\n".join(lines))
+
+        # ── Fallback: General Summary ─────────────────────────────────────
+        if not context_parts:
+            lines = ["ERP SUMMARY:"]
+            for doctype in ["Customer", "Sales Invoice", "Purchase Invoice",
+                            "Sales Order", "Employee", "Item", "Project", "Task","BOM", "Lead", "Quotation"]:
+                try:
+                    count = frappe.db.count(doctype)
+                    lines.append(f"  - {doctype}: {count} records")
+                except Exception:
+                    lines.append(f"  - {doctype}: N/A")
+            context_parts.append("\n".join(lines))
+
+    except Exception as e:
+        context_parts.append(f"[Note: Could not fetch data: {str(e)}]")
+
+    return "\n\n".join(context_parts) if context_parts else "No relevant data found."
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Reaction & Message Management
+# ─────────────────────────────────────────────────────────────────────────────
+
+@frappe.whitelist()
+def save_reaction(msg_id, reaction):
+    """Save thumbsup / thumbsdown reaction on a Bee Chat Message."""
+    try:
+        msg = frappe.get_doc("Bee Chat Message", msg_id)
+        # Verify user owns the session
+        sess = frappe.get_doc("Bee Chat Session", msg.session)
+        if sess.owner != frappe.session.user:
+            frappe.throw("Not authorized", frappe.PermissionError)
+        
+        msg.user_reaction = reaction
+        msg.save(ignore_permissions=True)
+        frappe.db.commit()
+        return {"success": True}
+    except Exception as e:
+        frappe.log_error(f"Error saving reaction: {str(e)}", "bee AI")
+        return {"success": False, "error": str(e)}
+
+
+@frappe.whitelist()
+def clear_conversation(session_id):
+    """Delete all messages in a session but keep the session."""
+    try:
+        sess = frappe.get_doc("Bee Chat Session", session_id)
+        if sess.owner != frappe.session.user:
+            frappe.throw("Not authorized", frappe.PermissionError)
+        
+        frappe.db.delete("Bee Chat Message", {"session": session_id})
+        frappe.db.commit()
+        return {"success": True}
+    except Exception as e:
+        frappe.log_error(f"Error clearing conversation: {str(e)}", "bee AI")
+        return {"success": False, "error": str(e)}
+
+
+@frappe.whitelist()
+def delete_conversation(session_id):
+    """Delete entire session and all messages."""
+    try:
+        sess = frappe.get_doc("Bee Chat Session", session_id)
+        if sess.owner != frappe.session.user:
+            frappe.throw("Not authorized", frappe.PermissionError)
+        
+        frappe.db.delete("Bee Chat Message", {"session": session_id})
+        frappe.delete_doc("Bee Chat Session", session_id, ignore_permissions=True)
+        frappe.db.commit()
+        return {"success": True}
+    except Exception as e:
+        frappe.log_error(f"Error deleting conversation: {str(e)}", "bee AI")
+        return {"success": False, "error": str(e)}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helper: Get API Key
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _get_api_key():
+    """Retrieves OpenRouter API key from bee AI Settings."""
+    try:
+        return frappe.db.get_single_value("Bee AI Settings", "chatbot_api_key")
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# AI Response Generator (Backend - No CORS Issues)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@frappe.whitelist()
+def call_ai_model(user_message, system_prompt, chat_history=None):
+    """
+    Calls OpenRouter API from backend (avoids CORS issues).
+    
+    Args:
+        user_message: The user's question
+        system_prompt: System prompt with ERP context
+        chat_history: Previous messages (JSON string or list)
+    
+    Returns:
+        dict with 'success', 'message', or 'error'
+    """
+    try:
+        api_key = _get_api_key()
+        if not api_key:
+            return {
+                "success": False,
+                "error": "🔑 Please configure OpenRouter API Key in Bee AI Settings"
+            }
+        
+        # Parse chat history if it's a string
+        if isinstance(chat_history, str):
+            try:
+                chat_history = json.loads(chat_history)
+            except:
+                chat_history = []
+        
+        if chat_history is None:
+            chat_history = []
+        
+        # Build messages array
+        messages = [
+            {"role": "system", "content": system_prompt},
+            *chat_history,
+            {"role": "user", "content": user_message}
+        ]
+        
+        # List of models to try
+        models = [
+            "google/gemini-flash-1.5",
+            "meta-llama/llama-3.1-8b-instruct",
+            "openai/gpt-4o-mini",
+        ]
+        
+        # Try each model
+        for model in models:
+            try:
+                response = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                        "HTTP-Referer": frappe.request.host_url,
+                        "X-Title": "bee AI - ERPNext Assistant",
+                    },
+                    json={
+                        "model": model,
+                        "messages": messages,
+                        "temperature": 0.7,
+                        "max_tokens": 1024,
+                    },
+                    timeout=30
+                )
+                
+                if response.status_code == 200:
+                    data = response.json()
+                    if data.get("choices") and data["choices"][0].get("message"):
+                        ai_response = data["choices"][0]["message"]["content"]
+                        frappe.logger().info(f"bee AI: {model} responded successfully")
+                        return {
+                            "success": True,
+                            "message": ai_response
+                        }
+                
+                elif response.status_code == 429:
+                    # Rate limited, try next model
+                    frappe.logger().warning(f"bee AI: {model} rate limited (429)")
+                    continue
+                
+                else:
+                    frappe.logger().warning(
+                        f"bee AI: {model} failed ({response.status_code}): {response.text[:200]}"
+                    )
+                    continue
+            
+            except requests.Timeout:
+                frappe.logger().warning(f"bee AI: {model} timeout")
+                continue
+            except Exception as e:
+                frappe.logger().warning(f"bee AI: {model} error: {str(e)}")
+                continue
+        
+        # All models failed
+        return {
+            "success": False,
+            "error": "⏳ All AI models are currently busy. Please try again in a moment."
+        }
+    
+    except Exception as e:
+        frappe.logger().error(f"bee AI: call_ai_model error: {str(e)}")
+        return {
+            "success": False,
+            "error": f"❌ Error: {str(e)}"
+        }

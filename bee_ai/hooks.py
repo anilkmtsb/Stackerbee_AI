@@ -5,6 +5,16 @@ app_description = "Bee Ai Chatbot"
 app_email = "anilkmt007@gmail.com"
 app_license = "mit"
 
+
+
+app_include_js = [
+    "/assets/bee_ai/js/bee_widgets.js"
+]
+
+app_include_css = [
+    "/assets/bee_ai/css/bee_widgets.css"
+]
+fixtures = ["Custom Field"]
 # Apps
 # ------------------
 
