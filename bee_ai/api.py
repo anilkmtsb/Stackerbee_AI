@@ -256,8 +256,7 @@ def _build_context(question):
         if any(w in q for w in ["sales invoice","invoice", "bill", "unpaid", "outstanding", "overdue", "receivable", "sales", "revenue"]):
             invoices = frappe.db.get_list(
                 "Sales Invoice",
-                filters={"docstatus": 1},
-                fields=["name", "customer", "grand_total", "outstanding_amount",
+               fields=["name", "customer", "grand_total", "outstanding_amount",
                         "due_date", "status", "posting_date","unpaid invoice","pending payment","dues"],
                 order_by="posting_date desc",
                 limit=250,  # Fetch more, then filter
@@ -551,6 +550,35 @@ def _build_context(question):
                 lines.append(f"  - {d['name']} | Customer: {d.get('customer','')} | Status: {d['status']}")
             context_parts.append("\n".join(lines))
 
+
+        if "top" in q and "customer" in q:
+            data = frappe.db.sql("""
+                SELECT 
+                    customer,
+                    SUM(
+                        CASE 
+                            WHEN is_return = 1 THEN -ABS(outstanding_amount)
+                            ELSE outstanding_amount
+                        END
+                    ) as total_sales
+                FROM `tabSales Invoice`
+                WHERE docstatus = 1
+                GROUP BY customer
+                ORDER BY total_sales DESC
+                LIMIT 5
+            """, as_dict=True)
+        
+            lines = ["TOP 5 CUSTOMERS BY SALES:"]
+            total = 0
+        
+            for i, d in enumerate(data, 1):
+                amt = round(d["total_sales"] or 0, 2)
+                total += amt
+                lines.append(f"{i}. {d['customer']} | ₹{amt:,}")
+        
+            lines.append(f"\nTotal Sales (Top 5): ₹{total:,}")
+        
+            context_parts.append("\n".join(lines))
         # ── Fallback: General Summary ─────────────────────────────────────
         if not context_parts:
             lines = ["ERP SUMMARY:"]
@@ -700,7 +728,7 @@ def call_ai_model(user_message, system_prompt, chat_history=None):
                     json={
                         "model": model,
                         "messages": messages,
-                        "temperature": 0.7,
+                        "temperature": 0.2,
                         "max_tokens": 1024,
                     },
                     timeout=30
