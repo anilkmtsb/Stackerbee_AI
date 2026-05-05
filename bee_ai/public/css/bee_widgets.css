@@ -587,7 +587,7 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	gap: 8px;
+	gap: 8px; 
 	transition: all .2s;
 }
 .bee-export-btn:hover, .bee-voice-btn:hover, .bee-shortcuts-btn:hover {
