@@ -5,7 +5,14 @@
   "doctype": "DocType",
   "engine": "InnoDB",
   "field_order": [
-    "chatbot_api_key"
+    "chatbot_api_key",
+    "chatbot_model",
+    "chatbot_endpoint",
+    "tts_openai_api_key",
+    "tts_base_url",
+    "tts_model",
+    "default_tts_voice",
+    "tts_voice_instructions"
   ],
   "fields": [
     {
@@ -13,6 +20,54 @@
       "fieldtype": "Data",
       "label": "Chatbot API Key",
       "reqd": 1
+    },
+    {
+      "fieldname": "chatbot_model",
+      "fieldtype": "Data",
+      "label": "Chatbot Model",
+      "description": "e.g. google/gemini-flash-1.5 or openai/gpt-4o-mini",
+      "reqd": 1
+    },
+    {
+      "fieldname": "chatbot_endpoint",
+      "fieldtype": "Data",
+      "label": "API Endpoint URL",
+      "description": "e.g. https://openrouter.ai/api/v1/chat/completions",
+      "default": "https://openrouter.ai/api/v1/chat/completions",
+      "reqd": 1
+    },
+    {
+      "fieldname": "tts_openai_api_key",
+      "fieldtype": "Password",
+      "label": "TTS OpenAI API Key",
+      "description": "Optional: Only if different from Chatbot Key (Chat completion keys from OpenRouter may not work for TTS)"
+    },
+    {
+      "fieldname": "tts_base_url",
+      "fieldtype": "Data",
+      "label": "TTS API Base URL",
+      "description": "Default: https://api.openai.com/v1. Only change if using an OpenAI-compatible TTS provider.",
+      "default": "https://api.openai.com/v1"
+    },
+    {
+      "fieldname": "tts_model",
+      "fieldtype": "Data",
+      "label": "TTS Model",
+      "description": "e.g. tts-1 or gpt-4o-mini-tts",
+      "default": "tts-1"
+    },
+    {
+      "fieldname": "default_tts_voice",
+      "fieldtype": "Select",
+      "label": "Default TTS Voice",
+      "options": "alloy\necho\nfable\nonyx\nnova\nshimmer\ncoral\nsage\nash\nballad\nverse",
+      "default": "alloy"
+    },
+    {
+      "fieldname": "tts_voice_instructions",
+      "fieldtype": "Small Text",
+      "label": "TTS Voice Instructions",
+      "description": "Behavioral prompt for advanced models (e.g. gpt-4o-mini-tts). Helps with tone, pacing, and emotion."
     }
   ],
   "grid_page_length": 50,

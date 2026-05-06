@@ -323,6 +323,28 @@ def _build_context(question):
                 )
             context_parts.append("\n".join(lines))
 
+        # ── INVOICE ITEMS (Specific Detail) ──────────────────────────
+        import re
+        invoice_id = re.search(r'(SINV-[0-9]{2}-[0-9]+|PINV-[0-9]{2}-[0-9]+)', q.upper())
+        if invoice_id:
+            inv_name = invoice_id.group(1)
+            is_sales = inv_name.startswith("SINV")
+            doctype = "Sales Invoice Item" if is_sales else "Purchase Invoice Item"
+            
+            items = frappe.db.get_list(
+                doctype,
+                filters={"parent": inv_name},
+                fields=["item_code", "item_name", "qty", "rate", "amount"]
+            )
+            if items:
+                lines = [f"ITEMS FOR {'SALES' if is_sales else 'PURCHASE'} INVOICE {inv_name}:"]
+                for itm in items:
+                    lines.append(
+                        f"  - Code: {itm['item_code']} | Name: {itm['item_name']} | "
+                        f"Qty: {itm['qty']} | Rate: ₹{itm['rate']} | Total: ₹{itm['amount']}"
+                    )
+                context_parts.append("\n".join(lines))
+
         # ── CUSTOMERS (WITH ADVANCED FILTERING) ────────────────────────────
         if any(w in q for w in ["customer", "client", "buyer", "top customer", "clients", "customer group"]):
             customers = frappe.db.get_list(
@@ -657,10 +679,15 @@ def delete_conversation(session_id):
 # Helper: Get API Key
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _get_api_key():
-    """Retrieves OpenRouter API key from bee AI Settings."""
+def _get_ai_settings():
+    """Retrieves AI configuration from Bee AI Settings."""
     try:
-        return frappe.db.get_single_value("Bee AI Settings", "chatbot_api_key")
+        doc = frappe.get_single("Bee AI Settings")
+        return {
+            "api_key": doc.chatbot_api_key,
+            "model": doc.chatbot_model,
+            "endpoint": doc.chatbot_endpoint or "https://openrouter.ai/api/v1/chat/completions"
+        }
     except Exception:
         return None
 
@@ -683,13 +710,17 @@ def call_ai_model(user_message, system_prompt, chat_history=None):
         dict with 'success', 'message', or 'error'
     """
     try:
-        api_key = _get_api_key()
-        if not api_key:
+        settings = _get_ai_settings()
+        if not settings or not settings.get("api_key"):
             return {
                 "success": False,
-                "error": "🔑 Please configure OpenRouter API Key in Bee AI Settings"
+                "error": "🔑 Please configure Bee AI Settings (API Key, Model, Endpoint)"
             }
         
+        api_key = settings["api_key"]
+        model = settings["model"]
+        endpoint = settings["endpoint"]
+
         # Parse chat history if it's a string
         if isinstance(chat_history, str):
             try:
@@ -707,67 +738,46 @@ def call_ai_model(user_message, system_prompt, chat_history=None):
             {"role": "user", "content": user_message}
         ]
         
-        # List of models to try
-        models = [
-            "google/gemini-flash-1.5",
-            "meta-llama/llama-3.1-8b-instruct",
-            "openai/gpt-4o-mini",
-        ]
-        
-        # Try each model
-        for model in models:
-            try:
-                response = requests.post(
-                    "https://openrouter.ai/api/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {api_key}",
-                        "Content-Type": "application/json",
-                        "HTTP-Referer": frappe.request.host_url,
-                        "X-Title": "bee AI - ERPNext Assistant",
-                    },
-                    json={
-                        "model": model,
-                        "messages": messages,
-                        "temperature": 0.2,
-                        "max_tokens": 1024,
-                    },
-                    timeout=30
-                )
-                
-                if response.status_code == 200:
-                    data = response.json()
-                    if data.get("choices") and data["choices"][0].get("message"):
-                        ai_response = data["choices"][0]["message"]["content"]
-                        frappe.logger().info(f"bee AI: {model} responded successfully")
-                        return {
-                            "success": True,
-                            "message": ai_response
-                        }
-                
-                elif response.status_code == 429:
-                    # Rate limited, try next model
-                    frappe.logger().warning(f"bee AI: {model} rate limited (429)")
-                    continue
-                
-                else:
-                    frappe.logger().warning(
-                        f"bee AI: {model} failed ({response.status_code}): {response.text[:200]}"
-                    )
-                    continue
+        # Call the configured AI model
+        try:
+            response = requests.post(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": frappe.request.host_url,
+                    "X-Title": "bee AI - ERPNext Assistant",
+                },
+                json={
+                    "model": model,
+                    "messages": messages,
+                    "temperature": 0.2,
+                    "max_tokens": 1024,
+                },
+                timeout=30
+            )
             
-            except requests.Timeout:
-                frappe.logger().warning(f"bee AI: {model} timeout")
-                continue
-            except Exception as e:
-                frappe.logger().warning(f"bee AI: {model} error: {str(e)}")
-                continue
-        
-        # All models failed
-        return {
-            "success": False,
-            "error": "⏳ All AI models are currently busy. Please try again in a moment."
-        }
-    
+            if response.status_code == 200:
+                data = response.json()
+                if data.get("choices") and data["choices"][0].get("message"):
+                    ai_response = data["choices"][0]["message"]["content"]
+                    frappe.logger().info(f"bee AI: {model} responded successfully")
+                    return {
+                        "success": True,
+                        "message": ai_response
+                    }
+                else:
+                    return {"success": False, "error": "AI response format error"}
+            else:
+                error_msg = f"AI Error ({response.status_code}): {response.text[:200]}"
+                frappe.logger().warning(f"bee AI: {error_msg}")
+                return {"success": False, "error": error_msg}
+
+        except requests.Timeout:
+            return {"success": False, "error": "⏳ AI request timed out. Please try again."}
+        except Exception as e:
+            return {"success": False, "error": f"❌ AI Request failed: {str(e)}"}
+            
     except Exception as e:
         frappe.logger().error(f"bee AI: call_ai_model error: {str(e)}")
         return {

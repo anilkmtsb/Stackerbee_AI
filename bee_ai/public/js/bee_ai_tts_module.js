@@ -17,16 +17,13 @@
  * new BeeAITTS(widgetInstance);
  */
 
-const BeeAITTS = class {
+window.BeeAITTS = class {
     constructor(widget) {
         this.widget = widget;
         this.ttsEnabled = false;
-        this.currentAudio = null;
-        this.isPlaying = false;
-        this.autoPlay = false;
+        this.currentAudio = new Audio();
         this.voice = "alloy";
-        this.audioCache = new Map();
-        this.supportsBrowserAPI = this._checkBrowserSupport();
+        this.lang = "en-US";
         this._init();
     }
 
@@ -52,12 +49,14 @@ const BeeAITTS = class {
      */
     _loadSettings() {
         frappe.call({
-            method: "bee_ai.api.get_user_tts_settings",
+            method: "bee_ai.tts_api.get_user_tts_settings",
             callback: (r) => {
                 if (r.message) {
                     this.ttsEnabled = r.message.tts_enabled || false;
                     this.voice = r.message.tts_voice || "alloy";
+                    this.lang = r.message.voice_language || "en-US";
                     this._updateTTSUI();
+                    console.log(`[Bee AI] TTS Loaded: Voice=${this.voice}, Lang=${this.lang}, OpenAI=${r.message.use_openai}`);
                 }
             }
         });
@@ -130,45 +129,21 @@ const BeeAITTS = class {
      * Synthesize text and play audio
      */
     synthesizeAndPlay(text) {
-        if (!this.ttsEnabled || !text) {
-            return;
-        }
-
-        // Check cache first
-        const cacheKey = `${text}:${this.voice}`;
-        if (this.audioCache.has(cacheKey)) {
-            this._playAudio(this.audioCache.get(cacheKey));
-            return;
-        }
-
-        // Show loading state
-        this._showLoadingState("Generating audio...");
+        if (!this.ttsEnabled || !text) return;
 
         frappe.call({
-            method: "bee_ai.api.synthesize_with_fallback",
-            args: {
-                text: text,
-                voice: this.voice
-            },
+            method: "bee_ai.tts_api.synthesize",
+            args: { text: text, voice: this.voice },
             callback: (r) => {
                 if (r.message) {
-                    if (r.message.use_browser_api) {
-                        // Use browser Web Speech API
-                        this._useBrowserTTS(text);
-                    } else if (r.message.audio) {
-                        // Use OpenAI API audio
-                        this.audioCache.set(cacheKey, r.message.audio);
-                        this._playAudio(r.message.audio);
-                    } else if (r.message.error) {
-                        // Fallback to browser API
+                    if (r.message.audio) {
+                        this.currentAudio.src = r.message.audio;
+                        this.currentAudio.play();
+                        $("#bee-audio-player").show();
+                    } else if (r.message.use_browser_api) {
                         this._useBrowserTTS(text);
                     }
                 }
-            },
-            error: (err) => {
-                console.error("TTS Error:", err);
-                // Fallback to browser API on error
-                this._useBrowserTTS(text);
             }
         });
     }
@@ -205,7 +180,7 @@ const BeeAITTS = class {
         const voiceConfig = voiceMap[this.voice] || voiceMap.alloy;
         utterance.pitch = voiceConfig.pitch;
         utterance.rate = voiceConfig.rate;
-        utterance.lang = this.widget.theme; // Use user's language if available
+        utterance.lang = this.lang;
 
         utterance.onstart = () => {
             this.isPlaying = true;
@@ -357,7 +332,7 @@ const BeeAITTS = class {
      */
     saveVoicePreference(voice) {
         frappe.call({
-            method: "bee_ai.api.save_user_tts_preference",
+            method: "bee_ai.tts_api.save_user_tts_preference",
             args: { voice: voice },
             callback: (r) => {
                 if (r.message && r.message.success) {
@@ -376,7 +351,7 @@ const BeeAITTS = class {
      */
     toggleTTS(enabled) {
         frappe.call({
-            method: "bee_ai.api.toggle_tts",
+            method: "bee_ai.tts_api.toggle_tts",
             args: { enabled: enabled },
             callback: (r) => {
                 if (r.message && r.message.success) {
