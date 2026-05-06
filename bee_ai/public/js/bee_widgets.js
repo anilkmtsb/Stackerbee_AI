@@ -14,17 +14,22 @@ frappe.provide("bee_ai");
 
 bee_ai.Widget = class {
 	constructor() {
-		this.isOpen       = false;
-		this.sidebarOpen  = false;
-		this.sessionId    = null;
+		this.isOpen = false;
+		this.sidebarOpen = false;
+		this.sessionId = null;
 		this.sessionTitle = "New Chat";
-		this.sessionList  = [];
-		this.busy         = false;
-		this.chatHistory  = [];
-		this.theme        = "dark"; // 'dark' or 'light'
+		this.sessionList = [];
+		this.busy = false;
+		this.chatHistory = [];
+		this.theme = "dark"; // 'dark' or 'light'
 		this.voiceEnabled = false;
-		this.isListening  = false;
+		this.isListening = false;
+		this.tableIdCount = 0;
 		this._init();
+		// Initialize TTS
+		if (typeof window.BeeAITTS !== "undefined") {
+			this.tts = new window.BeeAITTS(this);
+		}
 	}
 
 	/* ── Bootstrap ─────────────────────────────── */
@@ -108,8 +113,8 @@ bee_ai.Widget = class {
 
 	_render() {
 		$("#bee-fab, #bee-panel, #bee-settings").remove();
-		const name      = (frappe.session.user_fullname || "there").split(" ")[0];
-		const greeting  = this._greeting();
+		const name = (frappe.session.user_fullname || "there").split(" ")[0];
+		const greeting = this._greeting();
 
 		$("body").append(`	
 		<button id="bee-fab" title="bee AI">
@@ -146,6 +151,7 @@ bee_ai.Widget = class {
 					</div>
 					<div class="bee-hactions">
 						<button class="bee-hbtn" id="bee-settings-btn" title="Settings [Ctrl+,]">${this._ico("settings")}</button>
+						<button class="bee-hbtn" id="bee-maximize-btn" title="Toggle Half Screen">${this._ico("maximize")}</button>
 						<button class="bee-hbtn" id="bee-clear-btn" title="Clear chat [Ctrl+K]">${this._ico("trash")}</button>
 						<button class="bee-hbtn" id="bee-new-btn"   title="New chat [Ctrl+N]">${this._ico("edit")}</button>
 						<button class="bee-hbtn" id="bee-close"     title="Close [Esc]">${this._ico("close")}</button>
@@ -161,10 +167,10 @@ bee_ai.Widget = class {
 
 				<!-- Quick action cards -->
 				<div id="bee-actions">
-					${this._card("analyze", "bar",    "Analyze Data",  "Reports &amp; Insights")}
-					${this._card("create",  "doc",    "Create Docs",   "Orders, Invoices &amp; more")}
-					${this._card("search",  "search", "Search",        "Find anything fast")}
-					${this._card("learn",   "help",   "Learn",         "How-to &amp; guides")}
+					${this._card("analyze", "bar", "Analyze Data", "Reports &amp; Insights")}
+					${this._card("create", "doc", "Create Docs", "Orders, Invoices &amp; more")}
+					${this._card("search", "search", "Search", "Find anything fast")}
+					${this._card("learn", "help", "Learn", "How-to &amp; guides")}
 				</div>
 
 				<!-- Chat messages -->
@@ -207,12 +213,12 @@ bee_ai.Widget = class {
 				<!-- Export -->
 				<div class="bee-setting-group">
 					<label class="bee-setting-label">Export</label>
-					<div class="bee-action-buttons">
-						<button class="bee-export-btn" id="bee-export-txt">
-							${this._ico("doc")} Export as TXT
+					<div class="bee-action-buttons" style="display:flex; flex-direction:column; gap:8px;">
+						<button class="bee-export-btn" id="bee-export-txt" style="display:flex; align-items:center; width:100%; gap:8px; padding:8px 12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:6px; color:inherit; cursor:pointer; font-size:13px; text-align:left;">
+							${this._ico("doc")} <span style="flex-grow:1;">Export as TXT</span>
 						</button>
-						<button class="bee-export-btn" id="bee-export-pdf">
-							${this._ico("doc")} Export as PDF
+						<button class="bee-export-btn" id="bee-export-pdf" style="display:flex; align-items:center; width:100%; gap:8px; padding:8px 12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:6px; color:inherit; cursor:pointer; font-size:13px; text-align:left;">
+							${this._ico("doc")} <span style="flex-grow:1;">Export as PDF</span>
 						</button>
 					</div>
 				</div>
@@ -220,8 +226,8 @@ bee_ai.Widget = class {
 				<!-- Keyboard Shortcuts -->
 				<div class="bee-setting-group">
 					<label class="bee-setting-label">Help</label>
-					<button class="bee-shortcuts-btn" id="bee-show-shortcuts">
-						${this._ico("help")} Keyboard Shortcuts
+					<button class="bee-shortcuts-btn" id="bee-show-shortcuts" style="display:flex; align-items:center; width:100%; gap:8px; padding:8px 12px; background:rgba(255,255,255,0.05); border:1px solid rgba(255,255,255,0.1); border-radius:6px; color:inherit; cursor:pointer; font-size:13px; text-align:left;">
+						${this._ico("help")} <span style="flex-grow:1;">Keyboard Shortcuts</span>
 					</button>
 				</div>
 			</div>
@@ -233,7 +239,7 @@ bee_ai.Widget = class {
 				<div class="bee-shortcuts-title">⌨️ Keyboard Shortcuts</div>
 				<div class="bee-shortcut-item">
 					<span>New Chat</span>
-					<span class="bee-shortcut-key">Ctrl+N</span>
+					<span class="bee-shortcut-key">Alt+N</span>
 				</div>
 				<div class="bee-shortcut-item">
 					<span>Clear Chat</span>
@@ -279,49 +285,67 @@ bee_ai.Widget = class {
 		const s = this;
 
 		$(document)
-			.on("click",   "#bee-fab",          () => s._toggle())
-			.on("click",   "#bee-close",        () => s._close())
-			.on("click",   "#bee-toggle-sb",    () => s._toggleSidebar())
-			.on("click",   "#bee-new-btn",      () => s._newChat())
-			.on("click",   "#bee-new-from-sb",  () => s._newChat())
-			.on("click",   "#bee-clear-btn",    () => s._clearChat())
-			.on("click",   ".bee-action",       function() { s._quickAction($(this).data("action")); })
-			.on("click",   "#bee-send",         () => s._sendMessage())
-			.on("click",   "#bee-voice-btn",    () => s._toggleVoiceInput())
-			.on("click",   "#bee-settings-btn", () => s._openSettings())
-			.on("click",   "#bee-settings-close", () => s._closeSettings())
-			.on("click",   ".bee-theme-option", function() { s._setTheme($(this).data("theme")); })
-			.on("click",   "#bee-voice-toggle", function() { s._toggleVoicePreference(); })
-			.on("click",   "#bee-export-txt",   () => s._exportAsText())
-			.on("click",   "#bee-export-pdf",   () => s._exportAsPDF())
-			.on("click",   "#bee-show-shortcuts", () => s._showShortcuts())
-			.on("click",   "#bee-shortcuts-modal", function(e) {
+			.on("click", "#bee-fab", () => s._toggle())
+			.on("click", "#bee-close", () => s._close())
+			.on("click", "#bee-toggle-sb", () => s._toggleSidebar())
+			.on("click", "#bee-new-btn", () => s._newChat())
+			.on("click", "#bee-new-from-sb", () => s._newChat())
+			.on("click", "#bee-clear-btn", () => s._clearChat())
+			.on("click", "#bee-maximize-btn", () => s._toggleMaximize())
+			.on("click", ".bee-action", function () { s._quickAction($(this).data("action")); })
+			.on("click", "#bee-send", () => s._sendMessage())
+			.on("click", "#bee-voice-btn", () => s._toggleVoiceInput())
+			.on("click", "#bee-settings-btn", () => s._openSettings())
+			.on("click", "#bee-settings-close", () => s._closeSettings())
+			.on("click", ".bee-theme-option", function () { s._setTheme($(this).data("theme")); })
+			.on("click", "#bee-voice-toggle", function () { s._toggleVoicePreference(); })
+			.on("click", "#bee-export-txt", () => s._exportAsText())
+			.on("click", "#bee-export-pdf", () => s._exportAsPDF())
+			.on("click", ".bee-export-excel-meta-btn", function () {
+				const id = $(this).closest(".bee-msg-group").find("table").first().attr("id");
+				if (id) s._exportTableToCSV(id); 
+			})
+			.on("click", "#bee-show-shortcuts", () => s._showShortcuts())
+			.on("click", "#bee-shortcuts-modal", function (e) {
 				if ($(e.target).closest(".bee-shortcuts-content").length === 0) {
 					s._hideShortcuts();
 				}
 			})
-			.on("keydown", "#bee-input", (e) => { 
-				if (e.which === 13 && !e.shiftKey) { 
-					e.preventDefault(); 
-					s._sendMessage(); 
+			.on("keydown", "#bee-input", (e) => {
+				if (e.which === 13 && !e.shiftKey) {
+					e.preventDefault();
+					s._sendMessage();
 				}
 			})
-			.on("input", "#bee-input", function() {
+			.on("input", "#bee-input", function () {
 				this.style.height = "auto";
 				this.style.height = Math.min(this.scrollHeight, 96) + "px";
 			})
 			// Session list
-			.on("click", ".bee-session-item", function(e) {
+			.on("click", ".bee-session-item", function (e) {
 				if ($(e.target).hasClass("bee-session-del") || $(e.target).closest(".bee-session-del").length) return;
 				s._loadSession($(this).data("id"));
 			})
-			.on("click", ".bee-session-del", function(e) {
+			.on("click", ".bee-session-del", function (e) {
 				e.stopPropagation();
 				s._deleteSession($(this).data("id"));
 			})
 			// Reactions
-			.on("click", ".bee-react-btn", function() {
+			.on("click", ".bee-react-btn", function () {
 				s._saveReaction($(this).data("id"), $(this).data("type"), $(this));
+			})
+			.on("click", ".bee-play-btn", function () {
+				if (s.tts) {
+					const textToPlay = decodeURIComponent($(this).data("text") || "");
+					if (textToPlay) {
+						const wasEnabled = s.tts.ttsEnabled;
+						s.tts.ttsEnabled = true;
+						s.tts.synthesizeAndPlay(textToPlay);
+						s.tts.ttsEnabled = wasEnabled;
+					}
+				} else {
+					frappe.show_alert({ message: "TTS Module is missing or not initialized.", indicator: "red" });
+				}
 			})
 			// Outside click closes panel
 			.on("click.bee", (e) => {
@@ -339,13 +363,14 @@ bee_ai.Widget = class {
 		const s = this;
 		$(document).on("keydown", (e) => {
 			if (!s.isOpen) return;
-			
+
+			if (e.altKey && e.which === 78) { // Alt+N
+				e.preventDefault();
+				s._newChat();
+			}
+
 			if (e.ctrlKey || e.metaKey) {
 				switch (e.which) {
-					case 78: // Ctrl+N (New Chat)
-						e.preventDefault();
-						s._newChat();
-						break;
 					case 75: // Ctrl+K (Clear Chat)
 						e.preventDefault();
 						s._clearChat();
@@ -364,7 +389,7 @@ bee_ai.Widget = class {
 						break;
 				}
 			}
-			
+
 			// Esc to close
 			if (e.which === 27) {
 				e.preventDefault();
@@ -482,7 +507,7 @@ bee_ai.Widget = class {
 
 		const title = this.sessionTitle || "Chat";
 		let content = `=== ${title} ===\n\n`;
-		
+
 		this.chatHistory.forEach((msg, idx) => {
 			const role = msg.role === "user" ? "You" : "Bee AI";
 			content += `[${role}]\n${msg.content}\n\n`;
@@ -508,7 +533,7 @@ bee_ai.Widget = class {
 		// Check if html2pdf is available
 		if (typeof html2pdf === "undefined") {
 			frappe.show_alert({ message: __("PDF library loading..."), indicator: "blue" });
-			
+
 			// Dynamically load html2pdf
 			const script = document.createElement("script");
 			script.src = "https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js";
@@ -534,7 +559,7 @@ bee_ai.Widget = class {
 			const isUser = msg.role === "user";
 			const bgColor = isUser ? "#f0e7ff" : "#f5f5f5";
 			const role = isUser ? "You" : "Bee AI";
-			
+
 			html += `
 				<div style="background: ${bgColor}; padding: 12px; margin: 10px 0; border-radius: 8px;">
 					<strong style="color: #7c3aed;">${role}</strong>
@@ -547,7 +572,7 @@ bee_ai.Widget = class {
 
 		const element = document.createElement("div");
 		element.innerHTML = html;
-		
+
 		const opt = {
 			margin: 10,
 			filename: `${title.replace(/\s+/g, "_")}_${Date.now()}.pdf`,
@@ -558,6 +583,40 @@ bee_ai.Widget = class {
 
 		html2pdf().set(opt).from(element).save();
 		frappe.show_alert({ message: __("Chat exported as PDF"), indicator: "green" });
+	}
+
+	_exportTableToCSV(tableId) {
+		const table = document.getElementById(tableId);
+		if (!table) return;
+
+		let csvContent = "";
+		const rows = table.querySelectorAll("tr");
+
+		for (let i = 0; i < rows.length; i++) {
+			const row = [], cols = rows[i].querySelectorAll("td, th");
+
+			for (let j = 0; j < cols.length; j++) {
+				let data = cols[j].innerText.replace(/(\\r\\n|\\n|\\r)/gm, "").trim();
+				// Escape double quotes
+				data = data.replace(/"/g, '""');
+				// Put in quotes
+				row.push('"' + data + '"');
+			}
+			csvContent += row.join(",") + "\n";
+		}
+
+		const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' }); // adding BOM
+		const link = document.createElement("a");
+		const url = URL.createObjectURL(blob);
+
+		link.setAttribute("href", url);
+		link.setAttribute("download", `bee_ai_table_${Date.now()}.csv`);
+		link.style.display = 'none';
+
+		document.body.appendChild(link);
+		link.click();
+		document.body.removeChild(link);
+		frappe.show_alert({ message: __("Table exported as CSV"), indicator: "green" });
 	}
 
 	/* ── Open / Close ───────────────────────────── */
@@ -578,6 +637,10 @@ bee_ai.Widget = class {
 		this._closeSettings();
 	}
 
+	_toggleMaximize() {
+		$("#bee-panel, #bee-settings").toggleClass("bee-half-screen");
+	}
+
 	_toggleSidebar() {
 		this.sidebarOpen = !this.sidebarOpen;
 		$("#bee-sidebar").toggleClass("visible", this.sidebarOpen);
@@ -590,6 +653,7 @@ bee_ai.Widget = class {
 			method: "frappe.client.get_list",
 			args: {
 				doctype: "Bee Chat Session",
+				filters: { owner: frappe.session.user },
 				fields: ["name", "title", "modified"],
 				order_by: "modified desc",
 				limit_page_length: 30,
@@ -625,14 +689,14 @@ bee_ai.Widget = class {
 
 	_newChat() {
 		this._showWelcome();
-		this.sessionId    = null;
+		this.sessionId = null;
 		this.sessionTitle = "New Chat";
-		this.chatHistory  = [];
+		this.chatHistory = [];
 		$("#bee-session-label").text("New Chat");
 		$(".bee-session-item").removeClass("active");
-		if (window.innerWidth < 480) { 
-			this.sidebarOpen = false; 
-			$("#bee-sidebar").removeClass("visible"); 
+		if (window.innerWidth < 480) {
+			this.sidebarOpen = false;
+			$("#bee-sidebar").removeClass("visible");
 		}
 	}
 
@@ -711,9 +775,9 @@ bee_ai.Widget = class {
 			}
 		});
 
-		if (window.innerWidth < 480) { 
-			this.sidebarOpen = false; 
-			$("#bee-sidebar").removeClass("visible"); 
+		if (window.innerWidth < 480) {
+			this.sidebarOpen = false;
+			$("#bee-sidebar").removeClass("visible");
 		}
 	}
 
@@ -770,9 +834,9 @@ bee_ai.Widget = class {
 	_quickAction(action) {
 		const prompts = {
 			analyze: "📊 Give me a summary of pending invoices and key business metrics.",
-			create:  "📝 I want to create a new Sales Invoice. What are the steps?",
-			search:  "🔍 How do I search for a specific record in ERPNext?",
-			learn:   "📚 Explain the most common ERPNext workflows I should know.",
+			create: "📝 I want to create a new Sales Invoice. What are the steps?",
+			search: "🔍 How do I search for a specific record in ERPNext?",
+			learn: "📚 Explain the most common ERPNext workflows I should know.",
 		};
 		this._showChat();
 		this._doSend(prompts[action] || action);
@@ -833,14 +897,33 @@ bee_ai.Widget = class {
 						}
 
 						this._saveMessage("user", text);
-						this._saveMessage("assistant", aiReply);
+						this._saveMessage("assistant", aiReply, (msgName) => {
+							if (!hasError && msgName && typeof $botBubble !== 'undefined') {
+								const $meta = $botBubble.find(".bee-meta");
+								let exportBtn = '';
+								if (aiReply.includes("|") && aiReply.includes("---")) {
+									exportBtn = `<button class="bee-export-excel-meta-btn" title="Download Excel" style="background:transparent; border:none; cursor:pointer;" data-id="${msgName}">⬇️</button>`;
+								}
+								$meta.append(`
+			${exportBtn}
+			<button class="bee-react-btn" data-type="thumbsup" data-id="${msgName}" title="Good response">👍</button>
+			<button class="bee-react-btn" data-type="thumbsdown" data-id="${msgName}" title="Bad response">👎</button>`);
+							}
+						});
 					});
 
-					this._addBubble(aiReply, hasError ? "bot error" : "bot");
+					const $botBubble = this._addBubble(aiReply, hasError ? "bot error" : "bot");
 					this._scrollBottom();
 
 					this.chatHistory.push({ role: "user", content: text });
 					this.chatHistory.push({ role: "assistant", content: aiReply });
+
+					// Auto-play TTS for bot responses
+					if (!hasError && this.tts && this.tts.ttsEnabled) {
+						setTimeout(() => {
+							this.tts.synthesizeAndPlay(aiReply);
+						}, 500);
+					}
 				});
 			},
 			error: (err) => {
@@ -884,7 +967,7 @@ bee_ai.Widget = class {
 		});
 	}
 
-	_saveMessage(role, content) {
+	_saveMessage(role, content, callback) {
 		if (!this.sessionId) return;
 
 		frappe.call({
@@ -898,6 +981,9 @@ bee_ai.Widget = class {
 				}
 			},
 			async: true,
+			callback: (r) => {
+				if (r.message && callback) callback(r.message.name);
+			},
 			error: (err) => {
 				console.error("bee AI: Error saving message", err);
 			}
@@ -915,10 +1001,11 @@ TONE & BEHAVIOR:
 
 CRITICAL RULES:
 1. NO HALLUCINATION: If the provided ERP context does not contain the answer, gracefully say you don't have that information.
-2. LIST FORMATTING: Use clean Markdown bullet points for lists.
-3. DETAILED FIELDS: Provide exact values from the context. Only summarize if extremely long.
-4. NO TECHNOLOGY TALK: Never mention JSON, field names, or internal IDs.
-5. CURRENCY: Use ₹ for Indian amounts, $ for others based on context.
+2. LIST FORMATTING: Use clean Markdown bullet points for simple lists.
+3. TABLE FORMATTING: If providing a list of records or data, MUST use Markdown Tables.
+4. DETAILED FIELDS: Provide exact values from the context. Only summarize if extremely long.
+5. NO TECHNOLOGY TALK: Never mention JSON, field names, or internal IDs.
+6. CURRENCY: Use ₹ for Indian amounts, $ for others based on context.
 
 ERP DATA CONTEXT:
 ${erpContext}
@@ -965,17 +1052,30 @@ Answer naturally and briefly based on the provided ERP data.`;
 		const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 		const html = this._formatText(frappe.utils.escape_html(text));
 
+		let playBtn = '';
+		if (!isUser && !isErr) {
+			playBtn = `<button class="bee-play-btn" title="Read aloud" data-text="${encodeURIComponent(text)}">🔊</button>`;
+		}
+
+		let exportBtn = '';
+		if (html.includes('<table')) {
+			exportBtn = `<button class="bee-export-excel-meta-btn" title="Download Excel" style="background:transparent; border:none; cursor:pointer;" data-id="${msgId}">⬇️</button>`;
+		}
+
 		const reactions = (!isUser && msgId) ? `
-			<button class="bee-react-btn${existingReaction === "thumbsup"   ? " active thumbsup"   : ""}"
+			${exportBtn}
+			<button class="bee-react-btn${existingReaction === "thumbsup" ? " active thumbsup" : ""}"
 			        data-type="thumbsup"   data-id="${msgId}" title="Good response">👍</button>
 			<button class="bee-react-btn${existingReaction === "thumbsdown" ? " active thumbsdown" : ""}"
 			        data-type="thumbsdown" data-id="${msgId}" title="Bad response">👎</button>` : "";
 
-		$chat.append(`
+		const $el = $(`
 			<div class="bee-msg-group ${isUser ? "user" : "bot"}">
 				<div class="bee-bubble ${cls}">${html}</div>
-				<div class="bee-meta"><span>${time}</span>${reactions}</div>
+				<div class="bee-meta"><span>${time}</span>${playBtn}${reactions}</div>
 			</div>`);
+		$chat.append($el);
+		return $el;
 	}
 
 	_addTyping() {
@@ -1031,29 +1131,94 @@ Answer naturally and briefly based on the provided ERP data.`;
 	}
 
 	_formatText(html) {
+		// Basic markdown
 		html = html.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
 		html = html.replace(/`([^`]+)`/g, "<code style='background:rgba(255,255,255,.12);padding:1px 5px;border-radius:4px;font-size:11px'>$1</code>");
+
+		// Table to HTML logic
+		if (html.includes("|")) {
+			html = this._parseMarkdownTables(html);
+		}
+
 		html = html.replace(/\n/g, "<br>");
 		return html;
+	}
+
+	_parseMarkdownTables(text) {
+		const lines = text.replace(/\\n/g, '\n').split('\n');
+		let inTable = false;
+		let tableHtml = '';
+		let finalHtml = '';
+
+		for (let i = 0; i < lines.length; i++) {
+			let line = lines[i].trim();
+
+			if (line.startsWith('|') && line.endsWith('|')) {
+				if (!inTable) {
+					inTable = true;
+					this.tableIdCount++;
+					tableHtml = `<div class="bee-table-responsive" style="margin-top:10px; margin-bottom:10px; border-radius: 8px; overflow: hidden; border: 1px solid rgba(255,255,255,0.1);">
+						<table id="bee-table-${this.tableIdCount}" style="width: 100%; border-collapse: collapse; font-size: 13px;">`;
+				}
+
+				// Handle separator line
+				if (line.replace(/[\s|:-]/g, "") === "") {
+					continue;
+				}
+
+				let cells = line.split('|').slice(1, -1);
+				
+				// Fix: skip empty hallucinated rows
+				if (cells.every(c => c.trim() === "")) {
+					continue;
+				}
+
+				let isHeader = (tableHtml.match(/<tr/g) || []).length === 0;
+				let cellTag = isHeader ? 'th' : 'td';
+				let cellStyle = isHeader ? 'background: rgba(255,255,255,0.1); font-weight: 600; padding: 8px; text-align: left;' : 'padding: 8px; border-top: 1px solid rgba(255,255,255,0.05);';
+
+				tableHtml += '<tr>';
+				cells.forEach(cell => {
+					tableHtml += `<${cellTag} style="${cellStyle}">${cell.trim()}</${cellTag}>`;
+				});
+				tableHtml += '</tr>';
+			} else {
+				if (inTable) {
+					inTable = false;
+					tableHtml += `</table></div>`;
+					finalHtml += tableHtml;
+					tableHtml = '';
+				}
+				finalHtml += line + '\n';
+			}
+		}
+
+		if (inTable) {
+			tableHtml += `</table></div>`;
+			finalHtml += tableHtml;
+		}
+
+		return finalHtml.trim();
 	}
 
 	/* ── SVG icons ──────────────────────────────── */
 
 	_ico(n) {
 		const i = {
-			star:    `<svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>`,
+			star: `<svg viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01z"/></svg>`,
 			history: `<svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 0 0-9 9H1l3.89 3.89.07.14L9 12H6c0-3.87 3.13-7 7-7s7 3.13 7 7-3.13 7-7 7a6.97 6.97 0 0 1-4.93-2.06l-1.42 1.42A8.9 8.9 0 0 0 13 21a9 9 0 0 0 0-18zm-1 5v5l4.28 2.54.72-1.21-3.5-2.08V8H12z"/></svg>`,
-			close:   `<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>`,
-			trash:   `<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>`,
-			edit:    `<svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`,
-			bar:     `<svg viewBox="0 0 24 24"><path d="M5 9.2h3V19H5V9.2zM10.6 5h2.8v14h-2.8V5zM16.2 13h2.8v6h-2.8v-6z"/></svg>`,
-			doc:     `<svg viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`,
-			search:  `<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
-			help:    `<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/></svg>`,
-			send:    `<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>`,
-			chat:    `<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>`,
+			close: `<svg viewBox="0 0 24 24"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>`,
+			trash: `<svg viewBox="0 0 24 24"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg>`,
+			edit: `<svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`,
+			bar: `<svg viewBox="0 0 24 24"><path d="M5 9.2h3V19H5V9.2zM10.6 5h2.8v14h-2.8V5zM16.2 13h2.8v6h-2.8v-6z"/></svg>`,
+			doc: `<svg viewBox="0 0 24 24"><path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/></svg>`,
+			search: `<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`,
+			help: `<svg viewBox="0 0 24 24"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 17h-2v-2h2v2zm2.07-7.75l-.9.92C13.45 12.9 13 13.5 13 15h-2v-.5c0-1.1.45-2.1 1.17-2.83l1.24-1.26c.37-.36.59-.86.59-1.41 0-1.1-.9-2-2-2s-2 .9-2 2H8c0-2.21 1.79-4 4-4s4 1.79 4 4c0 .88-.36 1.68-.93 2.25z"/></svg>`,
+			send: `<svg viewBox="0 0 24 24"><path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/></svg>`,
+			chat: `<svg viewBox="0 0 24 24"><path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z"/></svg>`,
 			settings: `<svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l1.72-1.35c.15-.12.19-.34.1-.51l-1.63-2.82c-.1-.17-.3-.25-.48-.15l-2.03 1.6c-.42-.32-.9-.6-1.42-.82l-.31-2.55c-.04-.24-.24-.41-.48-.41h-3.26c-.24 0-.43.17-.47.41l-.31 2.55c-.52.22-1 .5-1.42.82l-2.03-1.6c-.18-.1-.38-.02-.48.15l-1.63 2.82c-.1.17-.06.39.1.51l1.72 1.35c-.05.3-.07.62-.07.94s.02.64.07.94l-1.72 1.35c-.15.12-.19.34-.1.51l1.63 2.82c.1.17.3.25.48.15l2.03-1.6c.42.32.9.6 1.42.82l.31 2.55c.05.24.24.41.48.41h3.26c.24 0 .44-.17.47-.41l.31-2.55c.52-.22 1-.5 1.42-.82l2.03 1.6c.18.1.38.02.48-.15l1.63-2.82c.1-.17.06-.39-.1-.51l-1.72-1.35zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>`,
-			mic:     `<svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>`,
+			mic: `<svg viewBox="0 0 24 24"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>`,
+			maximize: `<svg viewBox="0 0 24 24"><path d="M3 3h8v2H5v6H3V3zm18 0h-8v2h6v6h2V3zM3 21h8v-2H5v-6H3v8zm18 0h-8v-2h6v-6h2v8z"/></svg>`,
 		};
 		return i[n] || "";
 	}

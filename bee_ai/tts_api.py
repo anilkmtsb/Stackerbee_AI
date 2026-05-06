@@ -53,20 +53,15 @@ FEATURES:
 """
 
 import frappe
-from frappe.decorators import whitelist
+from frappe import whitelist
 import json
 import os
 from io import BytesIO
 import base64
 import requests
 
-# Try to import OpenAI library (optional)
-try:
-    from openai import OpenAI
-    OPENAI_AVAILABLE = True
-except ImportError:
-    OPENAI_AVAILABLE = False
-    frappe.logger().warning("OpenAI library not installed. Text-to-speech will use browser API only.")
+# The 'openai' library is optional as we now use 'requests' for maximum compatibility
+OPENAI_AVAILABLE = True # We set this to True because we use requests to call the API directly
 
 
 @whitelist()
@@ -83,10 +78,14 @@ def get_user_tts_settings(user=None):
     
     try:
         user_doc = frappe.get_doc("User", user)
+        settings = frappe.get_single("Bee AI Settings")
+        
+        # Default voice from settings if user hasn't set one
+        voice = user_doc.get("bee_ai_tts_voice") or settings.get("default_tts_voice") or "alloy"
         
         return {
             "tts_enabled": user_doc.get("bee_ai_voice_output_enabled", 1),
-            "tts_voice": user_doc.get("bee_ai_tts_voice", "alloy"),
+            "tts_voice": voice,
             "voice_language": user_doc.get("bee_ai_voice_language", "en-US"),
             "use_openai": OPENAI_AVAILABLE,
             "available_voices": [
@@ -107,43 +106,62 @@ def get_user_tts_settings(user=None):
 
 
 @whitelist()
-def generate_tts_audio(text, voice="alloy", use_openai=False):
+def synthesize(text, voice=None):
     """
-    Generate text-to-speech audio.
-    
-    Args:
-        text (str): Text to convert to speech (max 4096 chars)
-        voice (str): Voice to use (alloy, echo, fable, onyx, nova, shimmer)
-        use_openai (bool): Use OpenAI API if True, otherwise use browser API
-    
-    Returns:
-        dict: Audio data and metadata
+    Main TTS endpoint. Attempts OpenAI synthesis and falls back 
+    to browser API instructions on failure.
     """
-    
-    # Validate input
-    if not text or len(text) == 0:
+    if not text:
         return {"error": "Text is required"}
     
-    if len(text) > 4096:
-        return {"error": "Text exceeds maximum length (4096 characters)"}
+    # Get settings
+    settings = frappe.get_single("Bee AI Settings")
+    api_key = (
+        settings.get("tts_openai_api_key") or 
+        settings.get("chatbot_api_key") or 
+        frappe.conf.get("openai_api_key")
+    )
     
-    # Validate voice
-    valid_voices = ["alloy", "echo", "fable", "onyx", "nova", "shimmer"]
-    if voice not in valid_voices:
-        voice = "alloy"  # Default voice
-    
-    # If server-side TTS requested
-    if use_openai and OPENAI_AVAILABLE:
-        return _openai_tts(text, voice)
-    
-    # Otherwise return browser-compatible format
-    return {
-        "use_browser_api": True,
-        "text": text,
-        "voice": voice,
-        "method": "Web Speech API",
-        "notes": "Browser will generate audio in real-time"
-    }
+    # If no API key, return browser fallback immediately
+    if not api_key:
+        return {"use_browser_api": True}
+
+    voice = voice or settings.get("default_tts_voice") or "alloy"
+    model = settings.get("tts_model") or "tts-1"
+    base_url = (settings.get("tts_base_url") or "https://api.openai.com/v1").rstrip('/')
+    instructions = settings.get("tts_voice_instructions")
+
+    try:
+        payload = {
+            "model": model, 
+            "voice": voice, 
+            "input": text[:4000], 
+            "response_format": "mp3"
+        }
+        if instructions: payload["instructions"] = instructions
+
+        response = requests.post(
+            f"{base_url}/audio/speech",
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+            timeout=30
+        )
+        
+        if response.status_code == 200:
+            audio_base64 = base64.b64encode(response.content).decode('utf-8')
+            return {
+                "success": True, 
+                "audio": f"data:audio/mpeg;base64,{audio_base64}",
+                "model": model,
+                "voice": voice
+            }
+        else:
+            frappe.log_error(f"TTS Error {response.status_code}: {response.text}", "Bee AI TTS")
+            return {"use_browser_api": True}
+            
+    except Exception as e:
+        frappe.log_error(f"TTS Exception: {str(e)}", "Bee AI TTS")
+        return {"use_browser_api": True}
 
 
 @whitelist()
@@ -208,99 +226,10 @@ def toggle_tts(enabled=True):
         return {"error": str(e)}
 
 
-def _openai_tts(text, voice):
-    """
-    Generate TTS audio using OpenAI API.
-    
-    Args:
-        text (str): Text to synthesize
-        voice (str): Voice to use
-    
-    Returns:
-        dict: Audio data in base64 format
-    """
-    
-    try:
-        # Get OpenAI API key
-        api_key = frappe.conf.get("openai_api_key") or os.environ.get("OPENAI_API_KEY")
-        
-        if not api_key:
-            return {
-                "error": "OpenAI API key not configured",
-                "use_browser_api": True,
-                "text": text,
-                "voice": voice
-            }
-        
-        # Initialize OpenAI client
-        client = OpenAI(api_key=api_key)
-        
-        # Call OpenAI TTS API
-        response = client.audio.speech.create(
-            model="tts-1",  # or "tts-1-hd" for higher quality
-            voice=voice,
-            input=text,
-            response_format="mp3"
-        )
-        
-        # Convert audio to base64
-        audio_bytes = response.content
-        audio_base64 = base64.b64encode(audio_bytes).decode('utf-8')
-        
-        return {
-            "success": True,
-            "audio": f"data:audio/mpeg;base64,{audio_base64}",
-            "voice": voice,
-            "text": text,
-            "method": "OpenAI TTS API",
-            "model": "tts-1"
-        }
-        
-    except Exception as e:
-        frappe.logger().error(f"OpenAI TTS error: {str(e)}")
-        
-        # Fallback to browser API
-        return {
-            "error": str(e),
-            "use_browser_api": True,
-            "text": text,
-            "voice": voice,
-            "method": "Fallback to Web Speech API"
-        }
-
-
+# Deprecated - use synthesize()
 @whitelist()
 def synthesize_with_fallback(text, voice="alloy"):
-    """
-    Attempt OpenAI TTS with automatic fallback to browser API.
-    
-    Args:
-        text (str): Text to synthesize
-        voice (str): Preferred voice
-    
-    Returns:
-        dict: Audio data or browser API instructions
-    """
-    
-    # Try OpenAI first
-    if OPENAI_AVAILABLE:
-        result = _openai_tts(text, voice)
-        if result.get("success"):
-            return result
-    
-    # Fallback to browser API
-    return {
-        "use_browser_api": True,
-        "text": text,
-        "voice": voice,
-        "method": "Web Speech API (Browser-based)",
-        "advantages": [
-            "No server cost",
-            "Real-time synthesis",
-            "No API key needed",
-            "Works offline"
-        ]
-    }
+    return synthesize(text, voice)
 
 
 # Helper function to verify OpenAI configuration
@@ -313,7 +242,13 @@ def verify_openai_config():
         dict: Configuration status
     """
     
-    api_key = frappe.conf.get("openai_api_key") or os.environ.get("OPENAI_API_KEY")
+    settings = frappe.get_single("Bee AI Settings")
+    api_key = (
+        settings.get("tts_openai_api_key") or 
+        settings.get("chatbot_api_key") or 
+        frappe.conf.get("openai_api_key") or 
+        os.environ.get("OPENAI_API_KEY")
+    )
     
     return {
         "openai_available": OPENAI_AVAILABLE,

@@ -109,6 +109,13 @@
 	pointer-events: all;
 }
 
+/* Half-screen expansion */
+#bee-panel.bee-half-screen, #bee-settings.bee-half-screen {
+	width: 50vw;
+	height: calc(100vh - 120px);
+	max-width: 800px;
+}
+
 /* ── Sidebar ──────────────────────────────── */
 #bee-sidebar {
 	width: 0px;
@@ -375,7 +382,7 @@
 	align-items: center;
 	gap: 6px;
 }
-.bee-react-btn {
+.bee-play-btn, .bee-react-btn {
 	background: none; 
 	border: none; 
 	cursor: pointer;
@@ -385,7 +392,7 @@
 	font-size: 12px;
 	transition: color .12s, background .12s;
 }
-.bee-react-btn:hover { color: var(--bee-text-primary); background: var(--bee-bg-tertiary); }
+.bee-play-btn:hover, .bee-react-btn:hover { color: var(--bee-text-primary); background: var(--bee-bg-tertiary); }
 .bee-react-btn.active.thumbsup { color: var(--bee-success); }
 .bee-react-btn.active.thumbsdown { color: var(--bee-error); }
 
