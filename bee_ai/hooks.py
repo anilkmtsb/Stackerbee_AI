@@ -9,7 +9,7 @@ app_license = "mit"
 
 app_include_js = [
     "/assets/bee_ai/js/bee_widgets.js",
-    "/assets/bee_ai/js/bee_ai_tts_module.js"
+    "/assets/bee_ai/js/voice_control.js"
 ]
 
 app_include_css = [
