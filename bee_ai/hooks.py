@@ -159,7 +159,7 @@ fixtures = ["Custom Field"]
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
+scheduler_events = {
 # 	"all": [
 # 		"bee_ai.tasks.all"
 # 	],
@@ -175,7 +175,11 @@ fixtures = ["Custom Field"]
 # 	"monthly": [
 # 		"bee_ai.tasks.monthly"
 # 	],
-# }
+
+    "daily": [
+        "bee_ai.api.sync_everything"
+    ]
+}
 
 # Testing
 # -------
