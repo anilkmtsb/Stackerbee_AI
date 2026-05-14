@@ -790,54 +790,100 @@ import json
 import os
 import requests
 import re
+
 from bee_ai.schema_utils import validate_sql_schema
 
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. AI CALL HELPER (Google Gemini Direct - Optimized)
+# 1. AI CALL HELPER (OpenRouter Standard)
 # ─────────────────────────────────────────────────────────────────────────────
 
 def call_ai(prompt, is_json=False):
+
     settings = frappe.get_single("Bee AI Settings")
+
     api_key = settings.chatbot_api_key.strip()
-    model = settings.chatbot_model.strip() or "gemini-1.5-flash"
-    
-    # Dynamically fetch the API Endpoint URL from the Desk settings
-    # (Includes mandatory field fallback fix)
-    base_url = (settings.chatbot_endpoint or "https://generativelanguage.googleapis.com").strip().rstrip('/')
-    
-    # Standard Gemini API URL construction
-    url = f"{base_url}/v1/models/{model}:generateContent?key={api_key}"
-    
-    headers = {'Content-Type': 'application/json'}
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 4096,
-        }
+
+    model = (
+        settings.chatbot_model.strip()
+        or "openai/gpt-4o-mini"
+    )
+
+    # Dynamic endpoint from Desk settings
+    url = (
+        settings.chatbot_endpoint
+        or "https://openrouter.ai/api/v1/chat/completions"
+    ).strip()
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "HTTP-Referer": "http://localhost",
+        "X-Title": "Bee AI Assistant"
     }
-    
+
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "user",
+                "content": prompt
+            }
+        ],
+        "temperature": 0.1,
+        "max_tokens": 4096
+    }
+
     try:
-        res = requests.post(url, headers=headers, json=payload, timeout=60)
-        data = res.json()
-        
+
+        res = requests.post(
+            url,
+            headers=headers,
+            json=payload,
+            timeout=60
+        )
+
         if res.status_code == 200:
-            if 'candidates' in data and len(data['candidates']) > 0:
-                text = data['candidates'][0]['content']['parts'][0]['text']
+
+            data = res.json()
+
+            if 'choices' in data:
+
+                text = data['choices'][0]['message']['content']
+
                 if is_json:
-                    # Robust regex to extract JSON block safely
-                    match = re.search(r'(\{.*\}|\[.*\])', text, re.DOTALL)
+
+                    match = re.search(
+                        r'(\{.*\}|\[.*\])',
+                        text,
+                        re.DOTALL
+                    )
+
                     return match.group(0) if match else text
+
                 return text
+
         else:
-            frappe.log_error(f"Gemini API Error {res.status_code}: {res.text}", "Bee AI API")
+
+            frappe.log_error(
+                f"OpenRouter Error {res.status_code}: {res.text}",
+                "Bee AI API"
+            )
+
             return None
+
     except Exception as e:
-        frappe.log_error(f"Gemini Connection Failed: {str(e)}", "Bee AI API")
+
+        frappe.log_error(
+            f"Connection Failed: {str(e)}",
+            "Bee AI API"
+        )
+
         return None
 
+
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. FULLY DYNAMIC SYNC LOGIC (Meta & Master Data)
+# 2. TRULY DYNAMIC SYNC LOGIC (Meta & Master Data)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @frappe.whitelist()
@@ -845,14 +891,10 @@ def sync_everything():
     base_path = frappe.get_app_path("bee_ai")
     path_meta = os.path.join(base_path, "metafiles", "meta.json")
     path_master = os.path.join(base_path, "metafiles", "master_data.json")
-    
     os.makedirs(os.path.dirname(path_meta), exist_ok=True)
 
-    # Fetch all valid DocTypes excluding Core and Custom modules
-    all_dt = frappe.get_all("DocType", filters={
-        "istable": 0, "issingle": 0,
-        "module": ["not in", ["Core", "Custom"]]
-    }, pluck="name")
+    # We are now also allowing istable: 1 (Child Tables).
+    all_dt = frappe.get_all("DocType", filters={"issingle": 0, "module": ["not in", ["Core", "Custom"]]}, pluck="name")
 
     meta_map = {}
     master_data = {}
@@ -862,56 +904,76 @@ def sync_everything():
             m = frappe.get_meta(dt)
             t_field = m.title_field or "name"
             
+            # Metadata Mapping
             meta_map[f"tab{dt}"] = {
                 "is_submittable": m.is_submittable,
-                "title_field": t_field,
-                "fields": [
-                    f.fieldname for f in m.fields
-                    if f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]
-                ]
+                "is_child_table": m.istable,
+                "title_field": m.title_field or "name",
+                "default_date_field": m.get("search_fields") or "posting_date", # 💡 DYNAMIC: Date field hint
+                "fields": [f.fieldname for f in m.fields if f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]]
             }
 
-            # If the DocType is a master table (non-submittable),
-            # fetch sample records for AI matching
-            if not m.is_submittable:
+            if not m.is_submittable and not m.istable:
                 records = frappe.get_all(dt, pluck=t_field, limit=100)
-                if records:
-                    master_data[dt] = records
-        except:
-            continue
+                if records: master_data[dt] = records
+        except: continue
     
-    with open(path_meta, 'w') as f:
-        json.dump(meta_map, f, indent=2)
+    with open(path_meta, 'w') as f: json.dump(meta_map, f, indent=2)
+    with open(path_master, 'w') as f: json.dump(master_data, f, indent=2)
+    return "Synced Metadata including Child Tables!"
 
-    with open(path_master, 'w') as f:
-        json.dump(master_data, f, indent=2)
-
-    return "System Synced Dynamically!"
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 3. CHAT ENGINE (Optimized Logic & Token Handling)
+# 3. CHAT ENGINE
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_filtered_master_data(question, master_data):
+
     q = question.lower()
+
     matches = []
 
     for category, names in master_data.items():
-        for name in names:
-            if str(name).lower() in q:
-                matches.append(f"{category}: {name}")
 
-    return json.dumps({"matched_entities": matches}) if matches else "No specific names mentioned."
+        for name in names:
+
+            if str(name).lower() in q:
+
+                matches.append(
+                    f"{category}: {name}"
+                )
+
+    return (
+        json.dumps({"matched_entities": matches})
+        if matches
+        else "No specific names mentioned."
+    )
+
 
 @frappe.whitelist()
 def bee_chat_engineer(question):
+
     try:
+
         base = frappe.get_app_path("bee_ai")
-        meta_path = os.path.join(base, "metafiles", "meta.json")
-        master_path = os.path.join(base, "metafiles", "master_data.json")
+
+        meta_path = os.path.join(
+            base,
+            "metafiles",
+            "meta.json"
+        )
+
+        master_path = os.path.join(
+            base,
+            "metafiles",
+            "master_data.json"
+        )
 
         if not os.path.exists(meta_path):
-            return {"answer": "Run Sync first!"}
+
+            return {
+                "answer": "Run Sync first!"
+            }
 
         with open(meta_path, 'r') as f:
             full_schema = json.load(f)
@@ -919,67 +981,109 @@ def bee_chat_engineer(question):
         with open(master_path, 'r') as f:
             master_data = json.load(f)
 
-        # STEP 1: Intelligent table selection
-        table_p = get_prompt("filter_tables.txt").format(
-            user_question=question,
-            table_list=list(full_schema.keys())
+        # 1. Table Selection
+
+        table_p = (
+            f"Return ONLY a JSON list of table names needed for: "
+            f"'{question}'. Tables: {list(full_schema.keys())}"
         )
 
-        tables_res = call_ai(table_p, is_json=True)
+        tables_res = call_ai(
+            table_p,
+            is_json=True
+        )
 
         if not tables_res:
-            return {"answer": "Gemini Engine busy. Try again."}
-        
+
+            return {
+                "answer": "AI Engine busy. Try again."
+            }
+
         selected_tables = json.loads(tables_res)
 
         if not isinstance(selected_tables, list):
             selected_tables = [selected_tables]
 
-        # STEP 2: Build filtered schema context
+        # 2. Context Building
+
         filtered_context = {
             t: full_schema[t]
             for t in selected_tables
             if t in full_schema
         }
 
-        relevant_names = get_filtered_master_data(question, master_data)
-        
-        # STEP 3: SQL query generation
-        sql_p = get_prompt("sql_prompt.txt").format(
+        relevant_names = get_filtered_master_data(
+            question,
+            master_data
+        )
+
+        # 3. SQL Generation
+
+        sql_p = get_prompt(
+            "sql_prompt.txt"
+        ).format(
             question=question,
             context=json.dumps(filtered_context),
             master_data=relevant_names
         )
 
-        sql_raw = call_ai(sql_p, is_json=True)
+        sql_raw = call_ai(
+            sql_p,
+            is_json=True
+        )
 
         if not sql_raw:
-            return {"answer": "Failed to generate logic."}
-        
-        query = json.loads(sql_raw).get("sql")
 
-        # STEP 4: SQL validation & execution
+            return {
+                "answer": "AI could not generate query logic."
+            }
+
+        sql_json = json.loads(sql_raw)
+
+        query = sql_json.get("sql")
+
+        # 4. Validation & Execution
+
         val = validate_sql_schema(query)
 
         if not val["ok"]:
+
             return {
                 "answer": f"SQL Error: {val['error']}",
                 "sql": query
             }
 
-        data = frappe.db.sql(query, as_dict=True)
+        data = frappe.db.sql(
+            query,
+            as_dict=True
+        )
 
-        # STEP 5: Generate user-friendly summary
-        sum_p = get_prompt("user_friendly_prompt.txt").format(
+        # 5. Summary Generation
+
+        sum_p = get_prompt(
+            "user_friendly_prompt.txt"
+        ).format(
             question=question,
             sql=query,
-            data=json.dumps(data[:5], default=str)
+            data=json.dumps(
+                data[:5],
+                default=str
+            )
         )
 
         final_answer = call_ai(sum_p)
-        
-        if not final_answer or str(final_answer).lower() == "none":
-            final_answer = "Found the data. See below."
+
+        if (
+            not final_answer
+            or str(final_answer).lower() == "none"
+        ):
+
+            final_answer = (
+                f"Found {len(data)} results. "
+                f"Example: {list(data[0].values())[0]}"
+                if data
+                else "No data found."
+            )
 
         return {
             "answer": final_answer,
@@ -988,9 +1092,14 @@ def bee_chat_engineer(question):
         }
 
     except Exception as e:
-        return {"answer": f"Backend Error: {str(e)}"}
+
+        return {
+            "answer": f"Backend Error: {str(e)}"
+        }
+
 
 def get_prompt(filename):
+
     path = os.path.join(
         frappe.get_app_path("bee_ai"),
         "prompts",
