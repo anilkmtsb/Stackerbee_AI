@@ -111,9 +111,12 @@
 
 /* Half-screen expansion */
 #bee-panel.bee-half-screen, #bee-settings.bee-half-screen {
-	width: 50vw;
-	height: calc(100vh - 120px);
-	max-width: 800px;
+	width: 52vw;
+	height: calc(100vh - 80px);
+	max-width: 1100px;
+	min-width: 520px;
+	bottom: 40px;
+	right: 28px;
 }
 
 /* ── Sidebar ──────────────────────────────── */
@@ -395,6 +398,74 @@
 .bee-play-btn:hover, .bee-react-btn:hover { color: var(--bee-text-primary); background: var(--bee-bg-tertiary); }
 .bee-react-btn.active.thumbsup { color: var(--bee-success); }
 .bee-react-btn.active.thumbsdown { color: var(--bee-error); }
+
+/* Data table inside bot bubble */
+.bee-data-table-wrap {
+	max-width: 100%;
+	max-height: 320px;
+	overflow: auto;
+	margin: 4px 0 2px;
+	border: 1px solid var(--bee-border-light);
+	border-radius: 8px;
+	background: var(--bee-bg-tertiary);
+	scrollbar-width: thin;
+	scrollbar-color: var(--bee-border-light) transparent;
+}
+#bee-panel.bee-half-screen .bee-data-table-wrap {
+	max-height: calc(100vh - 360px);
+}
+.bee-msg-export-btn {
+	background: none;
+	border: none;
+	cursor: pointer;
+	padding: 1px 4px;
+	color: var(--bee-text-tertiary);
+	transition: color .12s, background .12s;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	border-radius: 4px;
+	line-height: 1;
+	width: 22px;
+	height: 18px;
+	flex-shrink: 0;
+}
+.bee-msg-export-btn:hover { color: var(--bee-text-primary); background: var(--bee-bg-tertiary); }
+.bee-msg-export-btn svg { width: 13px; height: 13px; fill: currentColor; display: block; }
+.bee-data-table {
+	border-collapse: collapse;
+	font-size: 11px;
+	width: max-content;
+	min-width: 100%;
+	color: var(--bee-text-primary);
+}
+.bee-data-table th,
+.bee-data-table td {
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--bee-border-light);
+	text-align: left;
+	white-space: nowrap;
+	max-width: 220px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.bee-data-table th {
+	background: var(--bee-bg-secondary);
+	color: var(--bee-text-secondary);
+	font-weight: 600;
+	position: sticky;
+	top: 0;
+	z-index: 1;
+}
+.bee-data-table tbody tr:last-child td { border-bottom: none; }
+.bee-data-table tbody tr:hover td { background: var(--bee-accent-hover); }
+.bee-data-footnote {
+	padding: 5px 10px;
+	color: var(--bee-text-tertiary);
+	font-size: 10px;
+	text-align: right;
+	border-top: 1px solid var(--bee-border-light);
+}
 
 /* Typing dots */
 .bee-typing {
