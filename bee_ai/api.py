@@ -798,6 +798,7 @@ from bee_ai.schema_utils import validate_sql_schema
 # 1. AI CALL HELPER (OpenRouter Standard)
 # ─────────────────────────────────────────────────────────────────────────────
 
+@frappe.whitelist()
 def call_ai(prompt, is_json=False):
 
     settings = frappe.get_single("Bee AI Settings")
@@ -843,43 +844,39 @@ def call_ai(prompt, is_json=False):
             timeout=60
         )
 
-        if res.status_code == 200:
-
-            data = res.json()
-
-            if 'choices' in data:
-
-                text = data['choices'][0]['message']['content']
-
-                if is_json:
-
-                    match = re.search(
-                        r'(\{.*\}|\[.*\])',
-                        text,
-                        re.DOTALL
-                    )
-
-                    return match.group(0) if match else text
-
-                return text
-
-        else:
-
-            frappe.log_error(
-                f"OpenRouter Error {res.status_code}: {res.text}",
-                "Bee AI API"
-            )
-
-            return None
-
     except Exception as e:
 
-        frappe.log_error(
-            f"Connection Failed: {str(e)}",
-            "Bee AI API"
+        msg = f"Connection failed: {str(e)}"
+        frappe.log_error(msg, "Bee AI API")
+        raise Exception(msg)
+
+    if res.status_code != 200:
+
+        msg = f"AI API error {res.status_code}: {res.text[:500]}"
+        frappe.log_error(msg, "Bee AI API")
+        raise Exception(msg)
+
+    data = res.json()
+
+    if 'choices' not in data:
+
+        msg = f"Invalid AI response (no 'choices'): {str(data)[:500]}"
+        frappe.log_error(msg, "Bee AI API")
+        raise Exception(msg)
+
+    text = data['choices'][0]['message']['content']
+
+    if is_json:
+
+        match = re.search(
+            r'(\{.*\}|\[.*\])',
+            text,
+            re.DOTALL
         )
 
-        return None
+        return match.group(0) if match else text
+
+    return text
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -980,6 +977,32 @@ def bee_chat_engineer(question):
 
         with open(master_path, 'r') as f:
             master_data = json.load(f)
+
+        # 0. Intent Classification (DATA vs CHAT)
+
+        intent_p = (
+            f"Classify the user message as exactly one word: DATA or CHAT.\n"
+            f"DATA = asking for information from an ERP database "
+            f"(counts, lists, totals, reports, business records, employees, "
+            f"customers, invoices, items, sales, purchases, etc.).\n"
+            f"CHAT = greeting, thanks, small talk, or any non-database question.\n"
+            f"Respond with ONLY the word DATA or CHAT.\n\n"
+            f"Message: '{question}'"
+        )
+
+        intent = (call_ai(intent_p) or "").strip().upper()
+
+        if "CHAT" in intent and "DATA" not in intent:
+
+            non_erp_p = get_prompt(
+                "non_erp_prompt.txt"
+            ).format(question=question)
+
+            chat_reply = call_ai(non_erp_p)
+
+            return {
+                "answer": chat_reply or "Hi! How can I help you with your ERP data?"
+            }
 
         # 1. Table Selection
 
@@ -1108,3 +1131,27 @@ def get_prompt(filename):
 
     with open(path, 'r') as f:
         return f.read()
+
+
+@frappe.whitelist()
+def get_session_messages(session, limit=60):
+
+    base_fields = ["name", "role", "content", "creation", "user_reaction"]
+    try:
+        rows = frappe.get_all(
+            "Bee Chat Message",
+            filters={"session": session},
+            fields=base_fields + ["data_json"],
+            order_by="creation asc",
+            limit_page_length=int(limit),
+        )
+    except Exception:
+        frappe.db.rollback()
+        rows = frappe.get_all(
+            "Bee Chat Message",
+            filters={"session": session},
+            fields=base_fields,
+            order_by="creation asc",
+            limit_page_length=int(limit),
+        )
+    return rows
