@@ -59,14 +59,15 @@
 	 box-shadow: 0 
 	 4px 20px var(--bee-fab-shadow), 0 1px 4px rgba(0,0,0,.2); 
 	 cursor: pointer; 
-	 z-index: 9999; 
+	 z-index: 10001; 
 	 display: flex; 
 	 align-items: center; 
 	 justify-content: center; 
 	 border: none; 
 	 outline: none; 
 	 transition: transform .22s cubic-bezier(.34,1.56,.64,1), 
-	 box-shadow .2s ease;
+	 box-shadow .2s ease,
+	 right .28s cubic-bezier(.34,1.4,.64,1);
 	 }
 #bee-fab:hover { 
 	transform: scale(1.1); 
@@ -117,6 +118,12 @@
 	min-width: 520px;
 	bottom: 40px;
 	right: 28px;
+}
+
+/* ADD right after: */
+#bee-panel.bee-half-screen ~ #bee-fab,
+#bee-panel.bee-half-screen + #bee-fab {
+    z-index: 10001;
 }
 
 /* ── Sidebar ──────────────────────────────── */
