@@ -330,13 +330,12 @@ bee_ai.Widget = class {
 			})
 			// Outside click closes panel
 			.on("click.beeNs", (e) => {
-                if (!s.isOpen) return;
-                const $t = $(e.target);
-                if ($t.closest("#bee-expand-btn").length) return;  // ← yeh line add karo
-                if ($t.closest("#bee-panel, #bee-fab, #bee-settings, #bee-shortcuts-modal").length === 0) {
-                    s._close();
-                }
-            });
+				if (!s.isOpen) return;
+				const $t = $(e.target);
+				if ($t.closest("#bee-panel, #bee-fab, #bee-settings, #bee-shortcuts-modal").length === 0) {
+					s._close();
+				}
+			});
 	}
 
 	/* ── Keyboard Shortcuts ──────────────────────── */
@@ -850,18 +849,19 @@ bee_ai.Widget = class {
 						$("#bee-session-label").text(this.sessionTitle);
 					}
 
-					this._saveMessage("user", text);
-					this._saveMessage("assistant", aiReply, (msgId) => {
-						if (!hasError && msgId && $msgGroup && $msgGroup.length) {
-							const $meta = $msgGroup.find(".bee-meta");
-							if ($meta.find(".bee-react-btn").length === 0) {
-								$meta.append(
-									`<button class="bee-react-btn" data-type="thumbsup" data-id="${msgId}" title="Good response">👍</button>` +
-									`<button class="bee-react-btn" data-type="thumbsdown" data-id="${msgId}" title="Bad response">👎</button>`
-								);
+					this._saveMessage("user", text, () => {
+						this._saveMessage("assistant", aiReply, (msgId) => {
+							if (!hasError && msgId && $msgGroup && $msgGroup.length) {
+								const $meta = $msgGroup.find(".bee-meta");
+								if ($meta.find(".bee-react-btn").length === 0) {
+									$meta.append(
+										`<button class="bee-react-btn" data-type="thumbsup" data-id="${msgId}" title="Good response">👍</button>` +
+										`<button class="bee-react-btn" data-type="thumbsdown" data-id="${msgId}" title="Bad response">👎</button>`
+									);
+								}
 							}
-						}
-					}, payload.data);
+						}, payload.data);
+					});
 				});
 			},
 			error: (err) => {
@@ -906,21 +906,21 @@ bee_ai.Widget = class {
 	}
 
 	_saveMessage(role, content, callback, data) {
+        console.log("_saveMessage called:", role, "data:", data);
 		if (!this.sessionId) return;
 
-		const doc = {
-			doctype: "Bee Chat Message",
+		const args = {
 			session: this.sessionId,
 			role: role === "user" ? "user" : "assistant",
 			content: content,
 		};
 		if (Array.isArray(data) && data.length > 0) {
-			doc.data_json = JSON.stringify(data);
+			args.data_json = JSON.stringify(data);
 		}
 
 		frappe.call({
-			method: "frappe.client.insert",
-			args: { doc },
+			method: "bee_ai.api.save_chat_message",
+			args: args,
 			async: true,
 			callback: (r) => {
 				if (callback && r.message) callback(r.message.name);

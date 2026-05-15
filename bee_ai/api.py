@@ -1135,23 +1135,50 @@ def get_prompt(filename):
 
 @frappe.whitelist()
 def get_session_messages(session, limit=60):
-
-    base_fields = ["name", "role", "content", "creation", "user_reaction"]
-    try:
-        rows = frappe.get_all(
-            "Bee Chat Message",
-            filters={"session": session},
-            fields=base_fields + ["data_json"],
-            order_by="creation asc",
-            limit_page_length=int(limit),
-        )
-    except Exception:
-        frappe.db.rollback()
-        rows = frappe.get_all(
-            "Bee Chat Message",
-            filters={"session": session},
-            fields=base_fields,
-            order_by="creation asc",
-            limit_page_length=int(limit),
-        )
+    # Pehle check karo column exist karta hai
+    has_data_col = frappe.db.has_column("Bee Chat Message", "data_json")
+    
+    fields = ["name", "role", "content", "creation", "user_reaction"]
+    if has_data_col:
+        fields.append("data_json")
+    
+    rows = frappe.get_all(
+        "Bee Chat Message",
+        filters={"session": session},
+        fields=fields,
+        order_by="creation asc",
+        limit_page_length=int(limit),
+    )
     return rows
+
+@frappe.whitelist()
+def save_chat_message(session, role, content, data_json=None):
+    try:
+        doc = frappe.new_doc("Bee Chat Message")
+        doc.session = session
+        doc.role = "user" if role == "user" else "assistant"
+        doc.content = content
+
+        if data_json:
+            if isinstance(data_json, (list, dict)):
+                data_json = json.dumps(data_json, default=str)
+            elif isinstance(data_json, str):
+                try:
+                    json.loads(data_json)
+                except Exception:
+                    data_json = None
+
+            if data_json and frappe.db.has_column("Bee Chat Message", "data_json"):
+                doc.data_json = data_json
+
+        doc.flags.ignore_permissions = True
+        doc.insert()
+        frappe.db.commit()
+
+        return {"name": doc.name}
+
+    except Exception as e:
+        # ❌ frappe.log_error(frappe.get_traceback(), ...) — yeh khud fail hota hai
+        # ✅ Simple string pass karo, truncated
+        frappe.log_error(str(e)[:140], "save_chat_message Error")
+        return {"error": str(e)}   # throw mat karo, return karo
