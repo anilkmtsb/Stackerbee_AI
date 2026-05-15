@@ -145,6 +145,7 @@ bee_ai.Widget = class {
 						</div>
 					</div>
 					<div class="bee-hactions">
+					    <button class="bee-hbtn" id="bee-sync-btn" title="Sync Meta Files">${this._ico("sync")}</button>
 						<button class="bee-hbtn" id="bee-settings-btn" title="Settings [Ctrl+,]">${this._ico("settings")}</button>
 						<button class="bee-hbtn" id="bee-clear-btn" title="Clear chat [Ctrl+K]">${this._ico("trash")}</button>
 						<button class="bee-hbtn" id="bee-new-btn"   title="New chat [Ctrl+N]">${this._ico("edit")}</button>
@@ -292,6 +293,7 @@ bee_ai.Widget = class {
 			.on("click.beeNs",   "#bee-send",         () => s._sendMessage())
 			.on("click.beeNs",   "#bee-voice-btn",    () => s._toggleVoiceInput())
 			.on("click.beeNs",   "#bee-settings-btn", () => s._openSettings())
+			.on("click.beeNs",   "#bee-sync-btn",     () => s._syncMeta())
 			.on("click.beeNs",   "#bee-settings-close", () => s._closeSettings())
 			.on("click.beeNs",   ".bee-theme-option", function() { s._setTheme($(this).data("theme")); })
 			.on("click.beeNs",   "#bee-voice-toggle", function() { s._toggleVoicePreference(); })
@@ -389,6 +391,33 @@ bee_ai.Widget = class {
 	_closeSettings() {
 		$("#bee-settings").removeClass("is-open");
 	}
+
+	_syncMeta() {
+        const $btn = $("#bee-sync-btn");
+        $btn.css("opacity", ".4").prop("disabled", true);
+        $btn.find("svg").css("animation", "spin .8s linear infinite");
+    
+        frappe.call({
+            method: "bee_ai.api.sync_everything",
+            callback: (r) => {
+                $btn.css("opacity", "").prop("disabled", false);
+                $btn.find("svg").css("animation", "");
+                frappe.show_alert({
+                    message: r.message || "Sync complete!",
+                    indicator: "green"
+                });
+            },
+            error: (err) => {
+                $btn.css("opacity", "").prop("disabled", false);
+                $btn.find("svg").css("animation", "");
+                frappe.show_alert({
+                    message: __("Sync failed. Check console."),
+                    indicator: "red"
+                });
+                console.error("bee AI: Sync error", err);
+            }
+        });
+    }
 
 	_toggleVoicePreference() {
 		this.voiceEnabled = !this.voiceEnabled;
@@ -1029,7 +1058,8 @@ Answer naturally and briefly based on the provided ERP data.`;
 			v === null || v === undefined ? "" : String(v)
 		);
 
-		const thead = keys.map(k => `<th>${esc(k)}</th>`).join("");
+		const formatHeader = k => k.replace(/_/g, " ").toUpperCase();
+        const thead = keys.map(k => `<th>${esc(formatHeader(k))}</th>`).join("");
 		const tbody = rows.map(r =>
 			"<tr>" + keys.map(k => `<td>${esc(r[k])}</td>`).join("") + "</tr>"
 		).join("");
@@ -1124,18 +1154,26 @@ Answer naturally and briefly based on the provided ERP data.`;
 			expand:   `<svg width="15" height="15" viewBox="0 0 24 24"><path d="M3 21v-6h2v2.59l4.29-4.3 1.42 1.42L6.41 19H9v2H3zm12 0v-2h2.59l-4.3-4.29 1.42-1.42L19 17.59V15h2v6h-6zM3 9V3h6v2H6.41l4.3 4.29-1.42 1.42L5 6.41V9H3zm14.59-4L13.3 9.29l1.41 1.42L19 6.41V9h2V3h-6v2h2.59z"/></svg>`,
 			compress: `<svg width="15" height="15" viewBox="0 0 24 24"><path d="M4 14h6v6h-2v-2.59l-4.3 4.3-1.41-1.42L6.59 16H4v-2zm10 0h6v2h-2.59l4.3 4.29-1.42 1.42L16 17.41V20h-2v-6zM10 4v6H4V8h2.59L2.29 3.7l1.42-1.41L8 6.59V4h2zm10 0v2h-2.59l4.3 4.29-1.42 1.42L16 7.41V10h-2V4h6z"/></svg>`,
 			download: `<svg width="13" height="13" viewBox="0 0 24 24"><path d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>`,
+			sync: `<svg viewBox="0 0 24 24"><path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46C19.54 15.03 20 13.57 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74C4.46 8.97 4 10.43 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z"/></svg>`,
 		};
 		return i[n] || "";
 	}
 
 	_toggleExpand() {
-		const $panel = $("#bee-panel");
-		$panel.toggleClass("bee-half-screen");
-		const isExpanded = $panel.hasClass("bee-half-screen");
-		$("#bee-expand-btn").html(this._ico(isExpanded ? "compress" : "expand"));
-		$("#bee-expand-btn").attr("title", isExpanded ? "Minimize" : "Expand");
-	}
-
+        const $panel = $("#bee-panel");
+        $panel.toggleClass("bee-half-screen");
+        const isExpanded = $panel.hasClass("bee-half-screen");
+        $("#bee-expand-btn").html(this._ico(isExpanded ? "compress" : "expand"));
+        $("#bee-expand-btn").attr("title", isExpanded ? "Minimize" : "Expand");
+    
+        // Shift FAB left so it's never covered by the expanded panel
+        if (isExpanded) {
+            const panelWidth = $panel.outerWidth() || 0;
+            $("#bee-fab").css("right", (panelWidth + 38) + "px");
+        } else {
+            $("#bee-fab").css("right", "28px");
+        }
+    }
 	_exportMessageData($btn) {
 		const rows = $btn.data("rows");
 		if (!Array.isArray(rows) || rows.length === 0) {
