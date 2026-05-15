@@ -8,6 +8,7 @@
   "session",
   "role",
   "content",
+  "data_json",
   "user_reaction"
  ],
  "fields": [
@@ -38,12 +39,17 @@
    "fieldtype": "Select",
    "label": "User Reaction",
    "options": "thumbsup\nthumbsdown"
+  },
+  {
+   "fieldname": "data_json",
+   "fieldtype": "HTML Editor",
+   "label": "Data Json"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-04-29 14:08:55.850619",
+ "modified": "2026-05-15 17:11:14.731975",
  "modified_by": "Administrator",
  "module": "Bee Ai",
  "name": "Bee Chat Message",
