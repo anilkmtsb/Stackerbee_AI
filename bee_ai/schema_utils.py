@@ -70,6 +70,13 @@ def validate_sql_schema(sql):
                 if col_name.lower() in standard_fields:
                     found = True
                     break
+                
+                # If the AI used a field that was not present in meta.json (due to token-saving optimization), 
+                # then we will verify it directly from MariaDB.
+                
+                if frappe.db.has_column(tbl.replace("tab", ""), col_name):
+                    found = True
+                    break
             
             if not found:
                 return {"ok": False, "error": f"Column '{col_name}' not found in the selected tables."}
