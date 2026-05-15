@@ -114,10 +114,17 @@ Always include docstatus = 1 in any query where you want only real, valid, poste
 2. If the user asks for "names", "titles", or "who", you MUST use the field name specified in "title_field" for that table.
 3. Example: If Table A has "title_field": "full_name", use that field for display.
 4. NEVER assume a field name; always check the "title_field" property provided in the context.
-═══ ERP RELATIONSHIP & AGGREGATION RULE ═══
-1. LINK FIELD JOINS: When joining a Transaction table with a Master table, ALWAYS use the Link field.
-2. SHOW VALUES: If you are calculating a total (SUM), you MUST include it in the SELECT clause.
-3. DYNAMIC ALIAS: Always give a readable alias to aggregated fields.
+═══ SMART LISTING RULE (UX) ═══
+1. DEFAULT COLUMNS: If a user asks for a "list" or "all records" without specifying fields, do NOT select every field. Instead, pick ONLY the 5 most important columns (e.g., ID/Name, Date, Title/Customer, and Total Amount).
+2. COLUMN LIMIT: Never select more than 7 columns for a general list query unless the user explicitly names the fields.
+3. RELEVANCE: Always include 'name' and the 'title_field' in every list.
+═══ FRAPPE LINKAGE & JOIN RULES (STRICT) ═══
+1. UNIQUE IDENTIFIER: In Frappe/ERPNext, the primary unique key for every record is the `name` field.
+2. LINK FIELDS: Transaction tables connect to Master tables via "Link Fields" (e.g., the `customer` field in Sales Invoice refers to the `name` of a Customer).
+3. JOIN STRATEGY: To ensure 100% data accuracy, ALWAYS join the Link Field from the transaction table with the `name` field of the Master table.
+   - CORRECT: `tabSales Invoice`.customer = `tabCustomer`.name
+   - INCORRECT: `tabSales Invoice`.customer_name = `tabCustomer`.customer_name
+4. NO DISPLAY-BASED JOINS: Never use display labels (like names or titles) to link tables; use them only in the SELECT clause for the final output.
 ═══ CHILD TABLE & LINE ITEM RULE (DYNAMIC) ═══
 1. LINE ITEMS: Transaction tables (Header) often link to secondary tables (Child Tables) that contain line-level data (like items, quantities, and rates).
 2. IDENTIFICATION: Look for tables in the SCHEMA CONTEXT that have `is_child_table: 1`. 
@@ -133,6 +140,18 @@ Always include docstatus = 1 in any query where you want only real, valid, poste
 1. EXACT MATCH ONLY: You MUST ONLY use field names that appear in the "fields" list of the table in SCHEMA CONTEXT.
 2. NO HALLUCINATION: Even if you think a field should exist (like 'customer_name' in Sales Invoice), if it is not in the "fields" list, DO NOT USE IT. Join with the Master table to get that info.
 3. HIDDEN COLUMNS: Standard fields like `name`, `creation`, `docstatus` are always available for all main tables.
+═══ FINANCIAL TRUTH RULE (CRITICAL) ═══
+1. DEBT & OVERDUE: For any questions about "Money Owed", "Unpaid", "Overdue", or "Outstanding", the PRIMARY source is ALWAYS `tabSales Invoice`. 
+2. STATUS PRIORITY: `tabSales Invoice`.status contains the real-time financial state ('Overdue', 'Unpaid', 'Partially Paid'). Use this status directly.
+3. AVOID PAYMENT TABLES: Do NOT use `tabPayment Entry` or `tabPayment Request` to check for overdue amounts unless the user explicitly asks for "Payment Entry" data.
+═══ DYNAMIC STATUS & RELATIONSHIP PRIORITY ═══
+1. STATUS OVER JOINS: If a table has a `status` field (e.g. Overdue, Paid, Unpaid), ALWAYS use that field for status-based questions. DO NOT attempt to join other tables (like Payment Entry) to calculate status unless explicitly asked.
+2. DYNAMIC LINKING: To find a link between two tables, look for a field in the Transaction table that matches the name of the Master table (e.g. the `customer` field in `tabSales Invoice` is the link to `tabCustomer`).
+3. FALLBACK COLUMN: If the user asks for a name and the "title_field" is missing, use the `name` field as the identifier.
+═══ DYNAMIC SCHEMA INTEGRITY (ANTI-HALLUCINATION) ═══
+1. NO VIRTUAL TABLES: You MUST ONLY use table names that are explicitly provided in the SCHEMA CONTEXT list. Never assume or invent tables like "tabOverdue" or "tabSummary".
+2. STATUS DISCOVERY: If a user asks for a "Breakdown" or "Status" (like Overdue, Paid, Pending), look for a `status` or `outstanding_amount` field within the tables already selected from the context.
+3. CONTEXT LIMIT: If a table name sounds logical but is NOT in the provided SCHEMA CONTEXT, it does not exist in this environment. Omit it and use the best available alternative from the context.
 ═══ INPUTS ═══
 USER QUESTION: {question}
 SCHEMA CONTEXT: {context}

@@ -883,6 +883,40 @@ def call_ai(prompt, is_json=False):
 # 2. TRULY DYNAMIC SYNC LOGIC (Meta & Master Data)
 # ─────────────────────────────────────────────────────────────────────────────
 
+# @frappe.whitelist()
+# def sync_everything():
+#     base_path = frappe.get_app_path("bee_ai")
+#     path_meta = os.path.join(base_path, "metafiles", "meta.json")
+#     path_master = os.path.join(base_path, "metafiles", "master_data.json")
+#     os.makedirs(os.path.dirname(path_meta), exist_ok=True)
+
+#     # We are now also allowing istable: 1 (Child Tables).
+#     all_dt = frappe.get_all("DocType", filters={"issingle": 0, "module": ["not in", ["Core", "Custom"]]}, pluck="name")
+
+#     meta_map = {}
+#     master_data = {}
+
+#     for dt in all_dt:
+#         try:
+#             m = frappe.get_meta(dt)
+#             t_field = m.title_field or "name"
+            
+#             # Metadata Mapping
+#             meta_map[f"tab{dt}"] = {
+#                 "is_submittable": m.is_submittable,
+#                 "is_child_table": m.istable,
+#                 "title_field": m.title_field or "name",
+#                 "default_date_field": m.get("search_fields") or "posting_date", # 💡 DYNAMIC: Date field hint
+#                 "fields": [f.fieldname for f in m.fields if f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]]
+#             }
+
+#             if not m.is_submittable and not m.istable:
+#                 records = frappe.get_all(dt, pluck=t_field, limit=100)
+#                 if records: master_data[dt] = records
+#         except: continue
+    
+#     with open(path_meta, 'w') as f: json.dump(meta_map, f, indent=2)
+#     with open(path_master, 'w') as f: json.dump(master_data, f, indent=2)
 @frappe.whitelist()
 def sync_everything():
     base_path = frappe.get_app_path("bee_ai")
@@ -890,34 +924,39 @@ def sync_everything():
     path_master = os.path.join(base_path, "metafiles", "master_data.json")
     os.makedirs(os.path.dirname(path_meta), exist_ok=True)
 
-    # We are now also allowing istable: 1 (Child Tables).
-    all_dt = frappe.get_all("DocType", filters={"issingle": 0, "module": ["not in", ["Core", "Custom"]]}, pluck="name")
-
     meta_map = {}
     master_data = {}
+
+    # We are ignoring Core and Custom modules to save tokens.
+    all_dt = frappe.get_all("DocType", filters={"issingle": 0, "module": ["not in", ["Core", "Custom"]]}, pluck="name")
 
     for dt in all_dt:
         try:
             m = frappe.get_meta(dt)
-            t_field = m.title_field or "name"
+            t_name = f"tab{dt}"
             
-            # Metadata Mapping
-            meta_map[f"tab{dt}"] = {
+            # Only those fields that exist in the database (not virtual).
+            valid_fields = [
+                f.fieldname for f in m.fields 
+                if not f.get("is_virtual")
+                and f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]
+            ]
+
+            meta_map[t_name] = {
                 "is_submittable": m.is_submittable,
                 "is_child_table": m.istable,
                 "title_field": m.title_field or "name",
-                "default_date_field": m.get("search_fields") or "posting_date", # 💡 DYNAMIC: Date field hint
-                "fields": [f.fieldname for f in m.fields if f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]]
+                "fields": valid_fields
             }
 
             if not m.is_submittable and not m.istable:
-                records = frappe.get_all(dt, pluck=t_field, limit=100)
+                records = frappe.get_all(dt, pluck=(m.title_field or "name"), limit=100)
                 if records: master_data[dt] = records
         except: continue
     
     with open(path_meta, 'w') as f: json.dump(meta_map, f, indent=2)
     with open(path_master, 'w') as f: json.dump(master_data, f, indent=2)
-    return "Synced Metadata including Child Tables!"
+    return "System Optimized and Synced Successfully!"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
