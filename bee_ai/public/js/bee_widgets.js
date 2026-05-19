@@ -148,7 +148,7 @@ bee_ai.Widget = class {
 					    <button class="bee-hbtn" id="bee-sync-btn" title="Sync Meta Files">${this._ico("sync")}</button>
 						<button class="bee-hbtn" id="bee-settings-btn" title="Settings [Ctrl+,]">${this._ico("settings")}</button>
 						<button class="bee-hbtn" id="bee-clear-btn" title="Clear chat [Ctrl+K]">${this._ico("trash")}</button>
-						<button class="bee-hbtn" id="bee-new-btn"   title="New chat [Ctrl+N]">${this._ico("edit")}</button>
+						<button class="bee-hbtn" id="bee-new-btn"   title="New chat [Ctrl+M]">${this._ico("edit")}</button>
 						<button class="bee-hbtn" id="bee-expand-btn" title="Expand">${this._ico("expand")}</button>
 						<button class="bee-hbtn" id="bee-close"     title="Close [Esc]">${this._ico("close")}</button>
 					</div>
@@ -235,7 +235,7 @@ bee_ai.Widget = class {
 				<div class="bee-shortcuts-title">⌨️ Keyboard Shortcuts</div>
 				<div class="bee-shortcut-item">
 					<span>New Chat</span>
-					<span class="bee-shortcut-key">Ctrl+N</span>
+					<span class="bee-shortcut-key">Ctrl+M</span>
 				</div>
 				<div class="bee-shortcut-item">
 					<span>Clear Chat</span>
@@ -349,6 +349,10 @@ bee_ai.Widget = class {
 			
 			if (e.ctrlKey || e.metaKey) {
 				switch (e.which) {
+					case 77: // Ctrl+M (New Chat)
+                        e.preventDefault();
+                        s._newChat();
+                        break;
 					case 78: // Ctrl+N (New Chat)
 						e.preventDefault();
 						s._newChat();
