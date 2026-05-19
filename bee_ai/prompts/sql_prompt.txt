@@ -144,6 +144,11 @@ Always include docstatus = 1 in any query where you want only real, valid, poste
 1. DEBT & OVERDUE: For any questions about "Money Owed", "Unpaid", "Overdue", or "Outstanding", the PRIMARY source is ALWAYS `tabSales Invoice`. 
 2. STATUS PRIORITY: `tabSales Invoice`.status contains the real-time financial state ('Overdue', 'Unpaid', 'Partially Paid'). Use this status directly.
 3. AVOID PAYMENT TABLES: Do NOT use `tabPayment Entry` or `tabPayment Request` to check for overdue amounts unless the user explicitly asks for "Payment Entry" data.
+═══ SELECT FIELD OPTIONS RULE (DYNAMIC) ═══
+1. DYNAMIC OPTIONS: Some fields in the SCHEMA CONTEXT (type: "Select") have a list of "options".
+2. STRICT MATCHING: When the user asks for a status, you MUST look at the "options" list for that field and pick the most relevant value from that list.
+3. NO HALLUCINATION: NEVER invent a status value (like 'Pending') if it is not in the "options" list.
+   - Example: If user says "Pending" and options are ["To Bill", "To Deliver"], use the ones that represent a pending state in ERPNext logic.
 ═══ DYNAMIC STATUS & RELATIONSHIP PRIORITY ═══
 1. STATUS OVER JOINS: If a table has a `status` field (e.g. Overdue, Paid, Unpaid), ALWAYS use that field for status-based questions. DO NOT attempt to join other tables (like Payment Entry) to calculate status unless explicitly asked.
 2. DYNAMIC LINKING: To find a link between two tables, look for a field in the Transaction table that matches the name of the Master table (e.g. the `customer` field in `tabSales Invoice` is the link to `tabCustomer`).
@@ -152,6 +157,12 @@ Always include docstatus = 1 in any query where you want only real, valid, poste
 1. NO VIRTUAL TABLES: You MUST ONLY use table names that are explicitly provided in the SCHEMA CONTEXT list. Never assume or invent tables like "tabOverdue" or "tabSummary".
 2. STATUS DISCOVERY: If a user asks for a "Breakdown" or "Status" (like Overdue, Paid, Pending), look for a `status` or `outstanding_amount` field within the tables already selected from the context.
 3. CONTEXT LIMIT: If a table name sounds logical but is NOT in the provided SCHEMA CONTEXT, it does not exist in this environment. Omit it and use the best available alternative from the context.
+═══ DYNAMIC USER CONTEXT & SECURITY ═══
+1. USER IDENTITY: The active session user is '{current_session_user}'.
+2. OWNERSHIP LOGIC: In Frappe/ERPNext, every record has an `owner` field which stores the ID of the creator.
+3. PERSONAL DATA INTENT: If the user question implies personal ownership (using keywords like "my", "mine", "I", "me", "assigned to me"), you MUST automatically add the filter: `owner = '{current_session_user}'`.
+4. PRIVACY GUARD: For any table in the SCHEMA CONTEXT that contains personal, financial, or private data, apply the `owner` filter by default to ensure the user only sees their own data.
+5. ADMIN PRIVILEGE: If the active user is 'Administrator', do NOT apply ownership restrictions. The Administrator can see all records unless they specifically ask for "my" data.
 ═══ INPUTS ═══
 USER QUESTION: {question}
 SCHEMA CONTEXT: {context}

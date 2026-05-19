@@ -790,7 +790,7 @@ import json
 import os
 import requests
 import re
-
+from frappe.utils import cint
 from bee_ai.schema_utils import validate_sql_schema
 
 
@@ -816,6 +816,8 @@ def call_ai(prompt, is_json=False):
         or "https://openrouter.ai/api/v1/chat/completions"
     ).strip()
 
+    max_tokens = cint(settings.max_tokens or 1000)
+
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -832,7 +834,7 @@ def call_ai(prompt, is_json=False):
             }
         ],
         "temperature": 0.1,
-        "max_tokens": 4096
+        "max_tokens": max_tokens
     }
 
     try:
@@ -852,9 +854,48 @@ def call_ai(prompt, is_json=False):
 
     if res.status_code != 200:
 
-        msg = f"AI API error {res.status_code}: {res.text[:500]}"
-        frappe.log_error(msg, "Bee AI API")
-        raise Exception(msg)
+        short_error = f"AI API Error {res.status_code}"
+
+        try:
+
+            err_json = res.json()
+
+            main_msg = (
+                err_json.get("error", {})
+                .get("message", "")
+            )
+
+            if "Prompt tokens limit exceeded" in main_msg:
+
+                match = re.search(
+                    r'(\d+)\s*>\s*(\d+)',
+                    main_msg
+                )
+
+                if match:
+
+                    used = match.group(1)
+                    limit = match.group(2)
+
+                    main_msg = (
+                        f"Prompt too large ({used}/{limit} tokens). "
+                        f"Reduce schema or upgrade OpenRouter plan."
+                    )
+
+            short_error = f"{short_error}: {main_msg}"
+
+        except Exception:
+
+            short_error = (
+                f"{short_error}: {res.text[:120]}"
+            )
+
+        frappe.log_error(
+            message=short_error[:1000],
+            title="Bee AI API Error"
+        )
+
+        raise Exception(short_error[:300])
 
     data = res.json()
 
@@ -906,7 +947,7 @@ def call_ai(prompt, is_json=False):
 #                 "is_submittable": m.is_submittable,
 #                 "is_child_table": m.istable,
 #                 "title_field": m.title_field or "name",
-#                 "default_date_field": m.get("search_fields") or "posting_date", # 💡 DYNAMIC: Date field hint
+#                 "default_date_field": m.get("search_fields") or "posting_date", # Date field
 #                 "fields": [f.fieldname for f in m.fields if f.fieldtype in ["Currency", "Int", "Link", "Date", "Float", "Select", "Data"]]
 #             }
 
@@ -917,6 +958,7 @@ def call_ai(prompt, is_json=False):
     
 #     with open(path_meta, 'w') as f: json.dump(meta_map, f, indent=2)
 #     with open(path_master, 'w') as f: json.dump(master_data, f, indent=2)
+
 @frappe.whitelist()
 def sync_everything():
     base_path = frappe.get_app_path("bee_ai")
@@ -952,7 +994,18 @@ def sync_everything():
             if not m.is_submittable and not m.istable:
                 records = frappe.get_all(dt, pluck=(m.title_field or "name"), limit=100)
                 if records: master_data[dt] = records
-        except: continue
+        # except: continue
+        except Exception as e:
+            frappe.log_error(
+                message=frappe.get_traceback(),
+                title=f"Bee AI Sync Failed - {dt}"
+            )
+
+            frappe.logger().error(
+                f"Bee AI Sync Error in {dt}: {str(e)}"
+            )
+
+            continue
     
     with open(path_meta, 'w') as f: json.dump(meta_map, f, indent=2)
     with open(path_master, 'w') as f: json.dump(master_data, f, indent=2)
@@ -975,9 +1028,7 @@ def get_filtered_master_data(question, master_data):
 
             if str(name).lower() in q:
 
-                matches.append(
-                    f"{category}: {name}"
-                )
+                matches.append(f"{category}: {name}")
 
     return (
         json.dumps({"matched_entities": matches})
@@ -988,6 +1039,7 @@ def get_filtered_master_data(question, master_data):
 
 @frappe.whitelist()
 def bee_chat_engineer(question):
+    current_user = frappe.session.user  # ID of Logged-in user (email)
 
     try:
 
@@ -1043,7 +1095,9 @@ def bee_chat_engineer(question):
                 "answer": chat_reply or "Hi! How can I help you with your ERP data?"
             }
 
+        # =====================
         # 1. Table Selection
+        # =====================
 
         table_p = (
             f"Return ONLY a JSON list of table names needed for: "
@@ -1066,7 +1120,9 @@ def bee_chat_engineer(question):
         if not isinstance(selected_tables, list):
             selected_tables = [selected_tables]
 
+        # ======================
         # 2. Context Building
+        # ======================
 
         filtered_context = {
             t: full_schema[t]
@@ -1079,14 +1135,17 @@ def bee_chat_engineer(question):
             master_data
         )
 
+        # ======================
         # 3. SQL Generation
+        # ======================
 
         sql_p = get_prompt(
             "sql_prompt.txt"
         ).format(
             question=question,
             context=json.dumps(filtered_context),
-            master_data=relevant_names
+            master_data=relevant_names,
+            current_session_user=current_user
         )
 
         sql_raw = call_ai(
@@ -1114,11 +1173,34 @@ def bee_chat_engineer(question):
                 "answer": f"SQL Error: {val['error']}",
                 "sql": query
             }
+        
+        # =====================
+        # SECURITY LOGIC
+        # =====================
 
-        data = frappe.db.sql(
-            query,
-            as_dict=True
-        )
+        # If the user is not Administrator, we will forcefully apply an 'owner' filter to the query
+        if frappe.session.user != "Administrator":
+            permission_filter = f"owner = '{frappe.session.user}'"
+        
+            # If the query already contains a WHERE clause
+            if "WHERE" in query.upper():
+                query = query.replace("WHERE", f"WHERE ({permission_filter}) AND ", 1)
+
+            else:
+
+                # If there is no WHERE clause, insert it before ORDER BY or LIMIT
+                if "ORDER BY" in query.upper():
+                    query = query.replace("ORDER BY", f"WHERE {permission_filter} ORDER BY", 1)
+
+                elif "LIMIT" in query.upper():
+                    query = query.replace("LIMIT", f"WHERE {permission_filter} LIMIT")
+
+                else:
+                    # If none of them exist, append the filter at the end (before semicolon)
+                    query = query.rstrip(';').strip() + f" WHERE {permission_filter};"
+        
+
+        data = frappe.db.sql(query,as_dict=True)
 
         # 5. Summary Generation
 
