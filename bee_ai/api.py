@@ -791,7 +791,7 @@ import os
 import requests
 import re
 from frappe.utils import cint
-from bee_ai.schema_utils import validate_sql_schema
+from bee_ai.schema_utils import validate_sql_schema, clean_sql
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1161,7 +1161,7 @@ def bee_chat_engineer(question):
 
         sql_json = json.loads(sql_raw)
 
-        query = sql_json.get("sql")
+        query = clean_sql(sql_json.get("sql"))
 
         # 4. Validation & Execution
 
